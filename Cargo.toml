@@ -1,6 +1,6 @@
 [package]
 name = "biblia-sagrada"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust"
 license = "MIT"
@@ -30,6 +30,9 @@ extended-description = "Leitura offline da Bíblia Sagrada King James em Portugu
 depends = "libx11-6, libxkbcommon0, libwayland-client0, libasound2, libgtk-3-0"
 assets = [
     ["target/release/biblia-sagrada", "usr/bin/", "755"],
+    ["assets/biblia-sagrada.desktop", "usr/share/applications/biblia-sagrada.desktop", "644"],
+    ["assets/icon-48.png", "usr/share/icons/hicolor/48x48/apps/biblia-sagrada.png", "644"],
+    ["assets/icon-128.png", "usr/share/icons/hicolor/128x128/apps/biblia-sagrada.png", "644"],
     ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png", "644"],
     ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/biblia-sagrada.svg", "644"],
 ]
@@ -48,6 +51,15 @@ buildflags = ["--release"]
 
 [package.metadata.rpm.targets]
 biblia-sagrada = { path = "/usr/bin/biblia-sagrada" }
+
+[package.metadata.rpm.files."biblia-sagrada.desktop"]
+path = "/usr/share/applications/biblia-sagrada.desktop"
+
+[package.metadata.rpm.files."icon-48.png"]
+path = "/usr/share/icons/hicolor/48x48/apps/biblia-sagrada.png"
+
+[package.metadata.rpm.files."icon-128.png"]
+path = "/usr/share/icons/hicolor/128x128/apps/biblia-sagrada.png"
 
 [package.metadata.rpm.files."icon-256.png"]
 path = "/usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png"

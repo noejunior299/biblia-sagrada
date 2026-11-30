@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bíblia Sagrada
+GenericName=Leitor da Bíblia
+Comment=Leitura offline da Bíblia Sagrada King James em Português
+Exec=/usr/bin/biblia-sagrada
+Icon=biblia-sagrada
+Terminal=false
+Categories=Education;
+Keywords=biblia;bíblia;escritura;estudo;bible;
+StartupWMClass=biblia-sagrada
