@@ -30,5 +30,8 @@ rm -rf %{buildroot}
 %files
 %defattr(-,root,root,-)
 %{_bindir}/*
+%{_datadir}/applications/biblia-sagrada.desktop
+%{_datadir}/icons/hicolor/48x48/apps/biblia-sagrada.png
+%{_datadir}/icons/hicolor/128x128/apps/biblia-sagrada.png
 %{_datadir}/icons/hicolor/256x256/apps/biblia-sagrada.png
 %{_datadir}/icons/hicolor/scalable/apps/biblia-sagrada.svg
