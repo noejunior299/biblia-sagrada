@@ -82,12 +82,15 @@ Para incluir os ícones no RPM, copie-os para `.rpm/` e registre em `Cargo.toml`
 são nomes de arquivos dentro de `.rpm/`):
 
 ```toml
-[package.metadata.rpm.files.icon256]
+[package.metadata.rpm.files."icon-256.png"]
 path = "/usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png"
 
-[package.metadata.rpm.files.iconsvg]
+[package.metadata.rpm.files."icon.svg"]
 path = "/usr/share/icons/hicolor/scalable/apps/biblia-sagrada.svg"
 ```
+
+As chaves devem ser os nomes reais dos arquivos dentro de `.rpm/`; o `cargo-rpm`
+faz `rpm_config_dir.join(chave)` e falha com `I/O error` se o arquivo não existir.
 
 ## 4. Build dos pacotes
 

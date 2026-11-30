@@ -49,8 +49,8 @@ buildflags = ["--release"]
 [package.metadata.rpm.targets]
 biblia-sagrada = { path = "/usr/bin/biblia-sagrada" }
 
-[package.metadata.rpm.files.icon256]
+[package.metadata.rpm.files."icon-256.png"]
 path = "/usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png"
 
-[package.metadata.rpm.files.iconsvg]
+[package.metadata.rpm.files."icon.svg"]
 path = "/usr/share/icons/hicolor/scalable/apps/biblia-sagrada.svg"
