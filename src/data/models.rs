@@ -5,6 +5,11 @@
 
 use std::fmt;
 
+/// Versão do formato JSON usado por `exportar()`/`importar()`.
+///
+/// Exports antigos não traziam chave de versão e são lidos como versão 1.
+pub const VERSAO_EXPORTACAO: u32 = 1;
+
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Testamento {
@@ -158,6 +163,9 @@ pub struct Configuracoes {
     pub familia_fonte: FamiliaFonte,
     pub mostrar_numeros: bool,
     pub versao_biblia: String,
+    pub backup_automatico: bool,
+    pub notificacao_versiculo_dia: bool,
+    pub formato_exportacao: String,
 }
 
 impl Default for Configuracoes {
@@ -168,6 +176,9 @@ impl Default for Configuracoes {
             familia_fonte: FamiliaFonte::Serif,
             mostrar_numeros: true,
             versao_biblia: "King James em Português".to_string(),
+            backup_automatico: true,
+            notificacao_versiculo_dia: true,
+            formato_exportacao: "json".to_string(),
         }
     }
 }

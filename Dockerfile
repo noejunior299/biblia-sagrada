@@ -7,6 +7,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libfontconfig1-dev && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Cacheia a compilação das dependências: esta camada só muda quando o lock muda.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs \
+    && cargo build --release --locked \
+    && rm -rf src
+
 COPY . .
 RUN cargo build --release --locked
 

@@ -1,0 +1,113 @@
+name: CI
+
+# Issue #28: validação automática em todo push e pull request.
+# Este workflow apenas valida e gera artefatos; a publicação da release
+# continua sendo uma decisão manual do coordenador (ver docs/release.md).
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Instalar bibliotecas do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev xvfb
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test --locked
+        # Xvfb deixa o harness de UI futuro rodar sem display físico.
+        run: xvfb-run -a cargo test --locked
+
+  deb:
+    name: deb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Instalar cargo-deb
+        run: cargo install cargo-deb --version 3.8.0 --locked
+      - name: cargo deb
+        run: cargo deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: rpm
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema e rpmbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev rpm
+      - uses: Swatinem/rust-cache@v2
+      - name: Instalar cargo-rpm
+        run: cargo install cargo-rpm --version 0.8.0 --locked
+      - name: cargo rpm build
+        run: cargo rpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-rpm
+          path: |
+            target/release/rpmbuild/RPMS/**/*.rpm
+            target/release/rpmbuild/SRPMS/**/*.rpm
+          if-no-files-found: error

@@ -6,7 +6,102 @@ use crate::data::models::{
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
 use eframe::egui;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// Caminho usado para avisar o usuário onde o banco deveria estar.
+fn caminho_banco() -> String {
+    match dirs::data_local_dir() {
+        Some(dir) => dir
+            .join("biblia-sagrada")
+            .join("biblia.db")
+            .display()
+            .to_string(),
+        None => "<diretório local de dados indisponível>".to_owned(),
+    }
+}
+
+/// Arquivo padrão de exportação/importação (sem diálogo nativo novo).
+fn caminho_exportacao() -> PathBuf {
+    let base = dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_default();
+    base.join("biblia-sagrada-export.json")
+}
+
+/// Mensagem acionável para o overlay de falha de abertura do banco (#19).
+fn mensagem_erro_banco(erro: &BibliaError) -> String {
+    format!(
+        "Não foi possível abrir o banco de dados em {}.\n\n\
+         Causa provável: {}\n\n\
+         Verifique se o diretório existe e se você tem permissão de leitura e escrita. \
+         Se o arquivo estiver corrompido, faça backup e remova-o para que um novo seja criado.\n\n\
+         O aplicativo continuará em modo temporário (memória): favoritos e anotações \
+         não serão salvos nesta sessão.",
+        caminho_banco(),
+        erro
+    )
+}
+
+/// Detecta `prefers-color-scheme` sem dependências extras (#20).
+///
+/// Falhas (comando ausente, chave inexistente, ambiente headless) são tratadas
+/// silenciosamente como tema claro — o padrão do aplicativo.
+fn detectar_tema_sistema() -> Tema {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(saida) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            let valor = String::from_utf8_lossy(&saida.stdout).to_ascii_lowercase();
+            if valor.contains("dark") {
+                return Tema::Escuro;
+            }
+            if valor.contains("light") || valor.contains("default") {
+                return Tema::Claro;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(saida) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+        {
+            let valor = String::from_utf8_lossy(&saida.stdout).to_ascii_lowercase();
+            if valor.contains("dark") {
+                return Tema::Escuro;
+            }
+            // No macOS, a ausência da chave AppleInterfaceStyle significa claro.
+            return Tema::Claro;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(saida) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output()
+        {
+            let valor = String::from_utf8_lossy(&saida.stdout);
+            if valor.contains("0x0") {
+                return Tema::Escuro;
+            }
+            if valor.contains("0x1") {
+                return Tema::Claro;
+            }
+        }
+    }
+
+    Tema::Claro
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pagina {
@@ -81,6 +176,18 @@ pub struct BibliaApp {
     pub sobre: bool,
     pub atalhos: bool,
     pub erro_inicial: Option<String>,
+    /// `Ctrl+K` pede ao campo de busca que assuma o foco (#21).
+    pub foco_busca: bool,
+    /// Barra lateral recolhida pelo usuário (#42).
+    pub sidebar_recolhida: bool,
+    /// Modal "Ir para referência" (#44).
+    pub dialogo_referencia: bool,
+    pub referencia_termo: String,
+    /// Leitura sem barra lateral nem ações (#42).
+    pub modo_foco: bool,
+    /// Resultado efetivo da detecção do tema do SO quando `tema == Sistema`.
+    tema_sistema_efetivo: Tema,
+    ultima_verificacao_tema: Option<Instant>,
     ctx: egui::Context,
 }
 
@@ -88,10 +195,31 @@ impl BibliaApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, BibliaError> {
         theme::install_fonts(&cc.egui_ctx);
 
-        let db = SqliteBibliaService::open()?;
-        let cfg: Configuracoes = db.configuracoes()?;
-        let livros = db.livros()?;
+        // #19: abrir o banco nunca deve impedir a criação da janela.
+        let (db, erro_inicial) = match SqliteBibliaService::open() {
+            Ok(db) => (db, None),
+            Err(erro) => {
+                let mensagem = mensagem_erro_banco(&erro);
+                match SqliteBibliaService::open_in_memory() {
+                    Ok(db) => (db, Some(mensagem)),
+                    Err(segundo_erro) => {
+                        return Err(BibliaError::Outro(format!(
+                            "{mensagem}\n\nTambém não foi possível iniciar o banco temporário: {segundo_erro}"
+                        )));
+                    }
+                }
+            }
+        };
+
+        let cfg: Configuracoes = db.configuracoes().unwrap_or_default();
+        let livros = db.livros().unwrap_or_default();
         let historico = db.historico().unwrap_or_default();
+        let tema_sistema_efetivo = detectar_tema_sistema();
+        let status = if erro_inicial.is_none() {
+            Some(("Banco pronto".to_owned(), Instant::now()))
+        } else {
+            None
+        };
 
         let mut app = Self {
             db,
@@ -119,10 +247,17 @@ impl BibliaApp {
             anotacoes_termo: String::new(),
             editor: None,
             seletor_livros: false,
-            status: None,
+            status,
             sobre: false,
             atalhos: false,
-            erro_inicial: None,
+            erro_inicial,
+            foco_busca: false,
+            sidebar_recolhida: false,
+            dialogo_referencia: false,
+            referencia_termo: String::new(),
+            modo_foco: false,
+            tema_sistema_efetivo,
+            ultima_verificacao_tema: Some(Instant::now()),
             ctx: cc.egui_ctx.clone(),
         };
 
@@ -135,7 +270,31 @@ impl BibliaApp {
 
         app.carregar_capitulo();
         app.recarregar_colecoes();
-        theme::apply(&app.ctx, app.tema, app.tamanho_fonte, app.familia_fonte);
+        theme::apply(
+            &app.ctx,
+            app.tema_efetivo(),
+            app.tamanho_fonte,
+            app.familia_fonte,
+        );
+
+        // Backup automático e aviso do versículo do dia (#31/#32).
+        if cfg.backup_automatico {
+            match app.db.fazer_backup_automatico() {
+                Ok(Some(caminho)) => {
+                    app.set_status(format!("Backup automático em {}", caminho.display()))
+                }
+                Ok(None) => {}
+                Err(_) => app.set_status("Não foi possível criar o backup automático."),
+            }
+        }
+        if cfg.notificacao_versiculo_dia {
+            if let Ok(Some((versiculo, nome))) = app.db.versiculo_dia() {
+                let referencia =
+                    crate::util::referencia(&nome, versiculo.capitulo, versiculo.numero);
+                let trecho = crate::util::truncar(&versiculo.texto, 90);
+                app.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
+            }
+        }
 
         // Modo de demonstração para capturas de tela: dados de exemplo e tela inicial escolhida.
         if std::env::var_os("BIBLIA_DEMO").is_some() {
@@ -188,8 +347,103 @@ impl BibliaApp {
         self.recarregar_colecoes();
     }
 
+    /// Tema realmente aplicado: `Sistema` resolve para claro ou escuro (#20).
+    /// A UI pode usar este método para escolher a paleta correta.
+    pub fn tema_efetivo(&self) -> Tema {
+        if self.tema == Tema::Sistema {
+            self.tema_sistema_efetivo
+        } else {
+            self.tema
+        }
+    }
+
+    /// Versículo selecionado, ou o primeiro do capítulo aberto (#40).
+    pub fn versiculo_atual_id(&self) -> Option<i64> {
+        self.versiculo_id_selecionado()
+    }
+
+    /// Navega para Busca e sinaliza ao campo para pedir foco (#21).
+    pub fn abrir_busca(&mut self) {
+        self.navegar(Pagina::Busca);
+        self.foco_busca = true;
+    }
+
+    /// Abre a primeira referência encontrada e registra no histórico (#44).
+    pub fn abrir_referencia(&mut self, termo: &str) -> bool {
+        let termo = termo.trim();
+        if termo.is_empty() {
+            self.set_status("Digite uma referência, por exemplo “Gn 1,1” ou “Jo 3:16”.");
+            return false;
+        }
+        match self.db.buscar_por_referencia(termo) {
+            Ok(resultados) if !resultados.is_empty() => {
+                let primeiro = &resultados[0];
+                let referencia = util::referencia(
+                    &primeiro.abreviacao,
+                    primeiro.capitulo,
+                    primeiro.versiculo_numero,
+                );
+                let id = primeiro.versiculo_id;
+                self.dialogo_referencia = false;
+                self.abrir_versiculo(id); // registra histórico uma única vez
+                self.set_status(format!("Referência aberta: {referencia}"));
+                true
+            }
+            Ok(_) => {
+                self.set_status(format!(
+                    "Nenhum versículo encontrado para “{termo}”. Tente “Gn 1,1” ou “Jo 3:16”."
+                ));
+                false
+            }
+            Err(_) => {
+                self.set_status("Não foi possível consultar referências. Tente novamente.");
+                false
+            }
+        }
+    }
+
+    /// Recolhe ou mostra a barra lateral, persistindo a preferência (#42).
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_recolhida = !self.sidebar_recolhida;
+        let valor = if self.sidebar_recolhida {
+            "true"
+        } else {
+            "false"
+        };
+        if self
+            .db
+            .set_configuracao("sidebar_recolhida", valor)
+            .is_err()
+        {
+            self.set_status("Não foi possível salvar a preferência da barra lateral.");
+        }
+    }
+
+    /// Modo leitura: sem barra lateral nem barra de menus (#42).
+    pub fn toggle_foco(&mut self) {
+        self.modo_foco = !self.modo_foco;
+    }
+
+    /// Alterna tela cheia usando o estado informado pelo viewport (#42).
+    pub fn toggle_fullscreen(&self, ctx: &egui::Context) {
+        let atual = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!atual));
+    }
+
+    /// Alterna entre claro e escuro (respeitando o tema efetivo do SO) (#21).
+    pub fn alternar_tema(&mut self) {
+        let proximo = match self.tema_efetivo() {
+            Tema::Claro => Tema::Escuro,
+            Tema::Escuro | Tema::Sistema => Tema::Claro,
+        };
+        self.set_tema(proximo);
+    }
+
     pub fn navegar(&mut self, pagina: Pagina) {
         self.pagina = pagina;
+        if pagina != Pagina::Busca {
+            self.foco_busca = false;
+        }
         match pagina {
             Pagina::Biblia => {
                 if self.versiculos.is_empty() {
@@ -250,11 +504,7 @@ impl BibliaApp {
         self.versiculo_sel = versiculo;
         self.seletor_livros = false;
         self.carregar_capitulo();
-        if let Some(numero) = versiculo {
-            if let Some(v) = self.versiculos.iter().find(|v| v.numero == numero) {
-                let _ = self.db.registrar_versiculo(v.id);
-            }
-        }
+        // #34: o registro do versículo acontece apenas em `abrir_versiculo`.
         self.navegar(Pagina::Biblia);
     }
 
@@ -271,7 +521,7 @@ impl BibliaApp {
                     .map(|l| l.abreviacao.clone())
                     .unwrap_or_default();
                 let referencia = util::referencia(&abreviacao, cap, num);
-                self.set_status(format!("Versículo {} aberto", referencia));
+                self.set_status(format!("Versículo {referencia} aberto"));
             }
             _ => self.set_status("Não foi possível abrir este versículo."),
         }
@@ -422,12 +672,21 @@ impl BibliaApp {
     }
 
     fn reapply_theme(&self) {
-        theme::apply(&self.ctx, self.tema, self.tamanho_fonte, self.familia_fonte);
+        theme::apply(
+            &self.ctx,
+            self.tema_efetivo(),
+            self.tamanho_fonte,
+            self.familia_fonte,
+        );
         self.ctx.request_repaint();
     }
 
     pub fn set_tema(&mut self, tema: Tema) {
         self.tema = tema;
+        if tema == Tema::Sistema {
+            self.tema_sistema_efetivo = detectar_tema_sistema();
+            self.ultima_verificacao_tema = Some(Instant::now());
+        }
         let valor = match tema {
             Tema::Claro => "claro",
             Tema::Escuro => "escuro",
@@ -449,6 +708,30 @@ impl BibliaApp {
         self.reapply_theme();
     }
 
+    fn aumentar_fonte(&mut self) {
+        let proximo = match self.tamanho_fonte {
+            TamanhoFonte::Pequena => TamanhoFonte::Media,
+            TamanhoFonte::Media => TamanhoFonte::Grande,
+            TamanhoFonte::Grande => TamanhoFonte::ExtraGrande,
+            TamanhoFonte::ExtraGrande => TamanhoFonte::ExtraGrande,
+        };
+        if proximo != self.tamanho_fonte {
+            self.set_tamanho(proximo);
+        }
+    }
+
+    fn diminuir_fonte(&mut self) {
+        let anterior = match self.tamanho_fonte {
+            TamanhoFonte::Pequena => TamanhoFonte::Pequena,
+            TamanhoFonte::Media => TamanhoFonte::Pequena,
+            TamanhoFonte::Grande => TamanhoFonte::Media,
+            TamanhoFonte::ExtraGrande => TamanhoFonte::Grande,
+        };
+        if anterior != self.tamanho_fonte {
+            self.set_tamanho(anterior);
+        }
+    }
+
     pub fn set_familia(&mut self, familia: FamiliaFonte) {
         self.familia_fonte = familia;
         let valor = match familia {
@@ -467,10 +750,296 @@ impl BibliaApp {
             .set_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
     }
 
+    /// Polling de ~2 s do tema do SO, somente quando `Sistema` está selecionado.
+    fn atualizar_tema_sistema(&mut self) {
+        if self.tema != Tema::Sistema {
+            return;
+        }
+        let agora = Instant::now();
+        if self
+            .ultima_verificacao_tema
+            .is_some_and(|ultima| agora.duration_since(ultima) < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.ultima_verificacao_tema = Some(agora);
+        let detectado = detectar_tema_sistema();
+        if detectado != self.tema_sistema_efetivo {
+            self.tema_sistema_efetivo = detectado;
+            self.reapply_theme();
+        }
+    }
+
+    /// Tentativa de recuperação do banco a partir do overlay de erro (#19).
+    fn tentar_reabrir_banco(&mut self) {
+        match SqliteBibliaService::open() {
+            Ok(db) => {
+                let cfg = db.configuracoes().unwrap_or_default();
+                let livros = db.livros().unwrap_or_default();
+                self.db = db;
+                self.tema = cfg.tema;
+                self.tamanho_fonte = cfg.tamanho_fonte;
+                self.familia_fonte = cfg.familia_fonte;
+                self.mostrar_numeros = cfg.mostrar_numeros;
+                self.livros = livros;
+                if self.livro_idx >= self.livros.len() {
+                    self.livro_idx = 0;
+                }
+                if self.tema == Tema::Sistema {
+                    self.tema_sistema_efetivo = detectar_tema_sistema();
+                    self.ultima_verificacao_tema = Some(Instant::now());
+                }
+                self.erro_inicial = None;
+                self.carregar_capitulo();
+                self.recarregar_colecoes();
+                self.reapply_theme();
+                self.set_status("Banco pronto");
+            }
+            Err(erro) => {
+                self.erro_inicial = Some(mensagem_erro_banco(&erro));
+                self.set_status("Ainda não foi possível abrir o banco.");
+            }
+        }
+    }
+
+    /// Overlay de falha de abertura do banco, com ações reais (#19).
+    fn overlay_erro(&mut self, ctx: &egui::Context, erro: &str) {
+        let mut tentar = false;
+        let mut sair = false;
+        egui::containers::Modal::new(egui::Id::new("erro-inicial")).show(ctx, |ui| {
+            ui.set_min_width(480.0);
+            ui.set_max_width(560.0);
+            ui.label(
+                egui::RichText::new("Não foi possível abrir o banco de dados")
+                    .size(19.0)
+                    .strong(),
+            );
+            ui.add_space(12.0);
+            ui.label(erro);
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.button("Tentar novamente").clicked() {
+                    tentar = true;
+                }
+                if ui.button("Sair").clicked() {
+                    sair = true;
+                }
+            });
+        });
+        if tentar {
+            self.tentar_reabrir_banco();
+        }
+        if sair {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Barra de menus egui equivalente à nativa do legado (#38).
+    ///
+    /// Uma barra nativa (`muda`) exigiria substituir o event loop do eframe;
+    /// esta barra usa `egui::menu::bar` e tem os mesmos comandos, atalhos e
+    /// handlers reais, funcionando em Linux, Windows e macOS.
+    fn menu(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("barra-menu").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("Arquivo", |ui| {
+                    if ui.button("Nova anotação").clicked() {
+                        if let Some(id) = self.versiculo_atual_id() {
+                            self.editar_anotacao(id, None);
+                        } else {
+                            self.set_status("Abra um versículo antes de criar uma anotação.");
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Exportar…").clicked() {
+                        let caminho = caminho_exportacao();
+                        match self.db.exportar(&caminho) {
+                            Ok(()) => self
+                                .set_status(format!("Exportado para {}", caminho.display())),
+                            Err(_) => self.set_status(
+                                "Não foi possível exportar. Verifique a pasta de documentos.",
+                            ),
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Importar…").clicked() {
+                        let caminho = caminho_exportacao();
+                        match self.db.importar(&caminho) {
+                            Ok(()) => {
+                                self.recarregar_colecoes();
+                                self.set_status(format!("Importado de {}", caminho.display()));
+                            }
+                            Err(_) => self.set_status(format!(
+                                "Não foi possível importar {}. Verifique se o arquivo existe e é válido.",
+                                caminho.display()
+                            )),
+                        }
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Sair").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Editar", |ui| {
+                    if ui.button("Copiar versículo").clicked() {
+                        if let Some(id) = self.versiculo_atual_id() {
+                            self.copiar(id);
+                        } else {
+                            self.set_status("Selecione um versículo para copiar.");
+                        }
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Visualizar", |ui| {
+                    if ui.button("Alternar tema").clicked() {
+                        self.alternar_tema();
+                        ui.close_menu();
+                    }
+                    if ui.button("Aumentar fonte").clicked() {
+                        self.aumentar_fonte();
+                        ui.close_menu();
+                    }
+                    if ui.button("Diminuir fonte").clicked() {
+                        self.diminuir_fonte();
+                        ui.close_menu();
+                    }
+                    if ui.button("Fonte padrão").clicked() {
+                        self.set_tamanho(TamanhoFonte::Media);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Tela cheia").clicked() {
+                        self.toggle_fullscreen(ctx);
+                        ui.close_menu();
+                    }
+                    if ui.button("Modo foco").clicked() {
+                        self.toggle_foco();
+                        ui.close_menu();
+                    }
+                    let rotulo = if self.sidebar_recolhida {
+                        "Mostrar barra lateral"
+                    } else {
+                        "Recolher barra lateral"
+                    };
+                    if ui.button(rotulo).clicked() {
+                        self.toggle_sidebar();
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Navegação", |ui| {
+                    for (rotulo, pagina) in [
+                        ("Início", Pagina::Inicio),
+                        ("Bíblia", Pagina::Biblia),
+                        ("Buscar", Pagina::Busca),
+                        ("Favoritos", Pagina::Favoritos),
+                        ("Anotações", Pagina::Anotacoes),
+                        ("Configurações", Pagina::Configuracoes),
+                    ] {
+                        if ui.button(rotulo).clicked() {
+                            self.navegar(pagina);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Ir para referência…").clicked() {
+                        self.dialogo_referencia = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Versículo do dia").clicked() {
+                        match self.db.versiculo_dia() {
+                            Ok(Some((versiculo, _))) => self.abrir_versiculo(versiculo.id),
+                            Ok(None) => self.set_status("Não há versículos disponíveis."),
+                            Err(_) => {
+                                self.set_status("Não foi possível consultar o versículo do dia.")
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Ajuda", |ui| {
+                    if ui.button("Atalhos").clicked() {
+                        self.atalhos = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Sobre").clicked() {
+                        self.sobre = true;
+                        ui.close_menu();
+                    }
+                });
+            });
+        });
+    }
+
+    /// Id do `ScrollArea`: estável por página e por capítulo (#18).
+    fn id_scroll(&self) -> String {
+        match self.pagina {
+            Pagina::Inicio => "tela-inicio".to_owned(),
+            Pagina::Biblia => format!(
+                "tela-biblia-{}-{}",
+                self.livro_atual().map(|l| l.id).unwrap_or(0),
+                self.capitulo
+            ),
+            Pagina::Busca => "tela-busca".to_owned(),
+            Pagina::Favoritos => "tela-favoritos".to_owned(),
+            Pagina::Anotacoes => "tela-anotacoes".to_owned(),
+            Pagina::Configuracoes => "tela-configuracoes".to_owned(),
+        }
+    }
+
     fn atalhos(&mut self, ctx: &egui::Context) {
+        // O overlay de erro do banco captura a interação.
+        if self.erro_inicial.is_some() {
+            return;
+        }
+
         let ctrl = egui::Modifiers::CTRL;
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+
+        // Ordem importa: `consume_key` ignora SHIFT extra na correspondência
+        // lógica, então Ctrl+Shift+T deve ser verificado antes de qualquer Ctrl+T.
+        if ctx.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::T)) {
+            self.alternar_tema();
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Equals)) {
+            self.aumentar_fonte();
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Minus)) {
+            self.diminuir_fonte();
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Num0)) {
+            self.set_tamanho(TamanhoFonte::Media);
+        }
         if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::K)) {
+            self.abrir_busca();
+        }
+        // Aceleradores do menu legado (#38).
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::F)) {
             self.navegar(Pagina::Busca);
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::A)) {
+            self.navegar(Pagina::Anotacoes);
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::N))
+            && !self.sobre
+            && !self.atalhos
+            && !self.dialogo_referencia
+            && self.editor.is_none()
+        {
+            if let Some(id) = self.versiculo_atual_id() {
+                self.editar_anotacao(id, None);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Q)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::G)) {
+            self.dialogo_referencia = true;
         }
         if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::B)) {
             self.navegar(Pagina::Biblia);
@@ -484,19 +1053,37 @@ impl BibliaApp {
         if ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Comma)) {
             self.navegar(Pagina::Configuracoes);
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.seletor_livros = false;
-            self.sobre = false;
-            self.atalhos = false;
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.toggle_fullscreen(ctx);
         }
 
-        // Atalhos de leitura só quando nenhum campo de texto está em foco.
-        let sem_foco = ctx.memory(|m| m.focused().is_none());
-        if sem_foco
-            && self.pagina == Pagina::Biblia
-            && self.editor.is_none()
-            && !self.seletor_livros
+        // #21/#39: Esc fecha somente o overlay do topo da pilha.
+        // Com o editor aberto, o evento é deixado para `ui::overlays::ui`,
+        // que sabe confirmar alterações não salvas antes de descartar.
+        if self.editor.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
+            if self.seletor_livros {
+                self.seletor_livros = false;
+            } else if self.dialogo_referencia {
+                self.dialogo_referencia = false;
+            } else if self.sobre {
+                self.sobre = false;
+            } else if self.atalhos {
+                self.atalhos = false;
+            } else if self.modo_foco {
+                self.toggle_foco();
+            }
+        }
+
+        // Atalhos de leitura só quando nenhum campo/modal está aberto (#21).
+        let sem_modais = !self.sobre
+            && !self.atalhos
+            && !self.dialogo_referencia
+            && self.editor.is_none()
+            && !self.seletor_livros;
+        let sem_foco = ctx.memory(|m| m.focused().is_none());
+        if sem_foco && sem_modais && self.pagina == Pagina::Biblia {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
                 self.proximo_capitulo();
             }
@@ -530,6 +1117,7 @@ impl BibliaApp {
 
 impl eframe::App for BibliaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.atualizar_tema_sistema();
         self.atalhos(ctx);
 
         if self
@@ -546,22 +1134,46 @@ impl eframe::App for BibliaApp {
             self.executar_busca();
         }
 
-        egui::SidePanel::left("navegacao")
-            .resizable(false)
-            .exact_width(220.0)
-            .show(ctx, |ui| {
-                ui::sidebar::ui(ui, self);
-            });
+        if !self.modo_foco {
+            self.menu(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.pagina {
-            Pagina::Inicio => ui::inicio::ui(ui, self),
-            Pagina::Biblia => ui::biblia::ui(ui, self),
-            Pagina::Busca => ui::busca::ui(ui, self),
-            Pagina::Favoritos => ui::favoritos::ui(ui, self),
-            Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
-            Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
+            if !self.sidebar_recolhida {
+                egui::SidePanel::left("navegacao")
+                    .resizable(false)
+                    .exact_width(220.0)
+                    .show(ctx, |ui| {
+                        ui::sidebar::ui(ui, self);
+                    });
+            }
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.modo_foco {
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 150.0).max(0.0));
+                    if ui.button("Sair do modo foco").clicked() {
+                        self.toggle_foco();
+                    }
+                });
+            }
+            // #18: id por página, com sufixo do capítulo na Bíblia: a rolagem
+            // sobrevive a trocas de tema e reinicia ao trocar de capítulo.
+            let id_scroll = self.id_scroll();
+            egui::ScrollArea::vertical()
+                .id_salt(id_scroll)
+                .show(ui, |ui| match self.pagina {
+                    Pagina::Inicio => ui::inicio::ui(ui, self),
+                    Pagina::Biblia => ui::biblia::ui(ui, self),
+                    Pagina::Busca => ui::busca::ui(ui, self),
+                    Pagina::Favoritos => ui::favoritos::ui(ui, self),
+                    Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
+                    Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
+                });
         });
 
         ui::overlays::ui(ctx, self);
+        if let Some(erro) = self.erro_inicial.clone() {
+            self.overlay_erro(ctx, &erro);
+        }
     }
 }

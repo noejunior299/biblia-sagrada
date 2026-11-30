@@ -5,7 +5,7 @@ use crate::data::models::Testamento;
 use crate::theme;
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
-    let p = crate::theme::palette(app.tema);
+    let p = crate::theme::palette(app.tema_efetivo());
 
     ui.add_space(24.0);
     ui.label(
@@ -31,6 +31,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     );
     if campo.changed() {
         agendar(app);
+    }
+    // O App só levanta a bandeira em Ctrl+K (ou "Buscar"): focar aqui evita
+    // roubar o foco de outros campos quando o usuário apenas navega à página.
+    if app.foco_busca {
+        campo.request_focus();
+        app.foco_busca = false;
     }
 
     ui.add_space(4.0);

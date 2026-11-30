@@ -25,11 +25,51 @@ fn main() -> eframe::Result<()> {
         "Bíblia Sagrada",
         options,
         Box::new(|cc| {
-            let app = BibliaApp::new(cc)
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
-            Ok(Box::new(app))
+            // #19: nunca deixe `run_native` falhar em silêncio. O app normal
+            // já sobrevive a um banco inacessível (modo temporário); se ainda
+            // assim houver falha irrecuperável, mostramos uma janela real com
+            // a mensagem e uma saída explícita.
+            match BibliaApp::new(cc) {
+                Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
+                Err(erro) => {
+                    eprintln!("Bíblia Sagrada: falha ao iniciar: {erro}");
+                    Ok(Box::new(FalhaInicial {
+                        mensagem: format!(
+                            "Não foi possível iniciar o aplicativo.\n\n{erro}\n\n\
+                             Verifique o diretório de dados do usuário e tente novamente."
+                        ),
+                    }) as Box<dyn eframe::App>)
+                }
+            }
         }),
     )
+}
+
+/// Janela de última linha quando nem o banco temporário pode ser criado (#19).
+struct FalhaInicial {
+    mensagem: String,
+}
+
+impl eframe::App for FalhaInicial {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(80.0);
+                ui.label(
+                    egui::RichText::new("Não foi possível iniciar o aplicativo")
+                        .size(22.0)
+                        .strong(),
+                );
+                ui.add_space(18.0);
+                ui.set_max_width(560.0);
+                ui.label(&self.mensagem);
+                ui.add_space(22.0);
+                if ui.button("Sair").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    }
 }
 
 fn window_icon() -> egui::IconData {

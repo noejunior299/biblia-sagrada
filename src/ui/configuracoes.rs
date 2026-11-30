@@ -5,7 +5,7 @@ use crate::data::models::{FamiliaFonte, TamanhoFonte, Tema};
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
-    let p = theme::palette(app.tema);
+    let p = theme::palette(app.tema_efetivo());
 
     ui.add_space(24.0);
     ui.label(
@@ -103,26 +103,153 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         app.set_numeros(numeros);
     }
 
+    ui.add_space(12.0);
+    let cfg = app.db.configuracoes().unwrap_or_default();
+    let mut notificacao = cfg.notificacao_versiculo_dia;
+    if ui
+        .checkbox(&mut notificacao, "Avisar o versículo do dia ao abrir")
+        .clicked()
+    {
+        let _ = app
+            .db
+            .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string());
+    }
+    ui.label(
+        egui::RichText::new("Tradução ativa: King James em Português (KJA)")
+            .size(12.0)
+            .color(p.gold),
+    );
+    ui.add_enabled(false, egui::Button::new("Outras traduções não incluídas"))
+        .on_hover_text("ARC e NVI não estão embutidas nesta versão do aplicativo.");
+
     ui.add_space(26.0);
     secao(ui, "Dados", &p);
+    let mut backup = cfg.backup_automatico;
+    if ui
+        .checkbox(&mut backup, "Backup automático do banco")
+        .clicked()
+    {
+        let _ = app
+            .db
+            .set_configuracao("backup_automatico", &backup.to_string());
+        if backup {
+            match app.db.fazer_backup_automatico() {
+                Ok(Some(caminho)) => {
+                    app.set_status(format!("Backup criado em {}", caminho.display()))
+                }
+                Ok(None) => app.set_status("Backup não disponível para este banco."),
+                Err(e) => app.set_status(format!("Não foi possível criar o backup: {}", e)),
+            }
+        }
+    }
+    if ui.button("Fazer backup agora").clicked() {
+        match app.db.fazer_backup_automatico() {
+            Ok(Some(caminho)) => app.set_status(format!("Backup criado em {}", caminho.display())),
+            Ok(None) => app.set_status("Backup não disponível para este banco."),
+            Err(e) => app.set_status(format!("Não foi possível criar o backup: {}", e)),
+        }
+    }
+
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new("Formato da exportação")
+            .size(12.0)
+            .color(p.ink_soft),
+    );
+    let formato_atual = cfg.formato_exportacao.clone();
+    ui.horizontal_wrapped(|ui| {
+        for (chave, nome) in [("json", "JSON"), ("txt", "TXT"), ("pdf", "PDF")] {
+            let ativo = formato_atual == chave;
+            let botao = egui::Button::new(egui::RichText::new(nome).color(if ativo {
+                p.gold
+            } else {
+                p.ink
+            }))
+            .fill(if ativo { p.gold_wash } else { p.surface });
+            if ui.add(botao).clicked() {
+                let _ = app.db.set_configuracao("formato_exportacao", chave);
+            }
+        }
+    });
     if ui.button("Exportar meus dados").clicked() {
         let caminho = caminho_exportacao();
         if let Some(pai) = caminho.parent() {
             let _ = std::fs::create_dir_all(pai);
         }
-        match app.db.exportar(&caminho) {
-            Ok(()) => app.set_status(format!("Dados exportados para {}", caminho.display())),
+        let formato = app
+            .db
+            .configuracoes()
+            .map(|c| c.formato_exportacao)
+            .unwrap_or_else(|_| "json".to_string());
+        let destino = match formato.as_str() {
+            "txt" => caminho.with_extension("txt"),
+            "pdf" => caminho.with_extension("pdf"),
+            _ => caminho.with_extension("json"),
+        };
+        let resultado = match formato.as_str() {
+            "txt" => app.db.exportar_txt(&destino),
+            "pdf" => app.db.exportar_pdf(&destino),
+            _ => app.db.exportar(&destino),
+        };
+        match resultado {
+            Ok(()) => app.set_status(format!("Dados exportados para {}", destino.display())),
             Err(e) => app.set_status(format!("Não foi possível exportar os dados: {}", e)),
         }
     }
     ui.label(
-        egui::RichText::new("Favoritos, anotações e preferências em um arquivo JSON.")
+        egui::RichText::new("Favoritos, anotações e preferências no formato escolhido.")
             .size(12.0)
             .color(p.ink_soft),
     );
 
     ui.add_space(26.0);
     secao(ui, "Sobre", &p);
+    ui.label(
+        egui::RichText::new(format!("Versão {}", env!("CARGO_PKG_VERSION")))
+            .size(12.0)
+            .color(p.ink_soft),
+    );
+    ui.label(
+        egui::RichText::new("King James em Português (KJA)")
+            .size(12.0)
+            .color(p.gold),
+    );
+    ui.label(
+        egui::RichText::new("Tudo fica neste computador, disponível sem conexão.")
+            .size(12.0)
+            .color(p.ink_soft),
+    );
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(10.0);
+    let stats = app.db.estatisticas().unwrap_or_default();
+    let ultimo = stats
+        .ultimo_acesso
+        .as_deref()
+        .map(crate::util::data_relativa)
+        .unwrap_or_else(|| "ainda sem leitura".to_string());
+    theme::linha(
+        ui,
+        "Favoritos guardados",
+        &stats.total_favoritos.to_string(),
+        &p,
+    );
+    theme::linha(
+        ui,
+        "Anotações escritas",
+        &stats.total_anotacoes.to_string(),
+        &p,
+    );
+    theme::linha(
+        ui,
+        "Capítulos visitados",
+        &stats.capitulos_visitados.to_string(),
+        &p,
+    );
+    theme::linha(ui, "Última leitura", &ultimo, &p);
+
+    ui.add_space(14.0);
     ui.horizontal_wrapped(|ui| {
         if ui.button("Sobre este aplicativo").clicked() {
             app.sobre = true;

@@ -67,30 +67,31 @@ fn testamento(indice: usize, abreviacao: &str) -> Testamento {
 
 /// Faz o parse uma única vez e devolve livros, capítulos e versículos.
 pub fn carregar_tudo() -> Result<(Vec<Livro>, Vec<CapituloSeed>, Vec<VersiculoSeed>)> {
-    let json = livros_json()?;
+    let mut json = livros_json()?;
     let mut livros = Vec::with_capacity(json.len());
     let mut capitulos = Vec::with_capacity(1_189);
     let mut versiculos = Vec::with_capacity(31_102);
     let mut proximo_versiculo_id: i64 = 1;
 
-    for (indice, livro) in json.iter().enumerate() {
+    for (indice, livro) in json.iter_mut().enumerate() {
         let id = (indice + 1) as i64;
         let ordem = (indice + 1) as i32;
 
-        for (cap_idx, versos) in livro.chapters.iter().enumerate() {
+        for (cap_idx, versos) in livro.chapters.iter_mut().enumerate() {
             capitulos.push(CapituloSeed {
                 livro_id: id,
                 numero: (cap_idx + 1) as i32,
                 versiculos_total: versos.len() as i32,
             });
 
-            for (ver_idx, texto) in versos.iter().enumerate() {
+            // Move o texto do JSON parseado em vez de clonar 31.102 Strings.
+            for (ver_idx, texto) in versos.drain(..).enumerate() {
                 versiculos.push(VersiculoSeed {
                     id: proximo_versiculo_id,
                     livro_id: id,
                     capitulo: (cap_idx + 1) as i32,
                     numero: (ver_idx + 1) as i32,
-                    texto: texto.clone(),
+                    texto,
                 });
                 proximo_versiculo_id += 1;
             }

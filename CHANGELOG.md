@@ -1,0 +1,114 @@
+# Changelog
+
+Todas as mudanças relevantes deste projeto são documentadas aqui.
+O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
+projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
+
+## [1.3.0] — 2026-11-30 (em integração)
+
+> Versão planejada para a próxima release. O escopo vem do contrato de
+> integração `docs/all-issues-contract.md` (issues #18–#44) e ainda depende da
+> validação final do coordenador (`fmt`, `clippy`, `test`, `deb`, `rpm`).
+> Nenhuma tag ou release foi criada por este agente.
+
+### Interface e leitura
+
+- Conteúdo longo de todas as páginas passa a rolar com `ScrollArea` (#18).
+- Falha ao abrir/criar o banco é exibida em overlay, sem tela em branco (#19).
+- Tema “Sistema” acompanha a preferência do SO (#20).
+- Atalhos alinhados à documentação: `Ctrl+=`/`Ctrl+-`/`Ctrl+0`,
+  `Ctrl+Shift+T`, `Ctrl+K`, `Ctrl+G`, `F11` e `Esc` (#21, #42).
+- Versículo do dia passa a cobrir todos os livros, por mapping determinístico
+  por data (#22).
+- Saudação usa o fuso horário real em vez da variável `TZ` (#33).
+- Filtro de livros aceita acentos e navegação por teclado (#25).
+- Botões e ações da leitura com foco visível e fonte ≥ 12 px (#26).
+- Histórico de leitura completo em “Leitura recente” (#30).
+- Sidebar recolhível, com preferência persistida (#37).
+- Barra de menus nativa: Arquivo, Editar, Visualizar, Navegação, Janela e
+  Ajuda (#38).
+- Editor de anotação com foco inicial, confirmação ao descartar e `Esc`
+  fechando apenas o overlay do topo; “Nova anotação” abre o editor (#39, #40).
+- “Ir para referência” (`Ctrl+G`) e paginação da busca (#44).
+- Tela cheia, modo foco, imprimir e compartilhar (#42).
+
+### Dados e desempenho
+
+- Importação/exportação com validação de schema e versão, preservando os dados
+  do usuário (#23).
+- Estatísticas de uso e versão do app/tradução na tela Sobre (#24).
+- Consultas e coleções não são refeitas a cada repaint (#27).
+- Registro de versículo no histórico deixa de duplicar entradas (#34).
+- Importação da KJA em lote (uma transação, FTS reconstruído uma vez e
+  `wal_checkpoint(TRUNCATE)` ao final), reduzindo o tempo de primeira carga
+  (#41, #43).
+
+### Build, CI e documentação
+
+- GitHub Actions em push/PR: `cargo fmt --all -- --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`,
+  `cargo deb` e `cargo rpm build`, com upload de artefatos — sem publicação
+  automática (#28).
+- Roadmap documentado para AppImage, Flatpak, Windows e macOS em
+  `docs/packaging-roadmap.md`; nenhum desses artefatos foi gerado nesta rodada
+  (#29).
+- Perfil release com `opt-level = "s"` mantendo LTO, `strip` e
+  `codegen-units = 1`; Dockerfile passa a copiar `Cargo.toml`/`Cargo.lock`
+  primeiro para cachear a camada de dependências (#35).
+- `[lints.rust]`/`[lints.clippy]` no `Cargo.toml` (`unsafe_code = "forbid"`,
+  `clippy::all = "warn"`) e criação deste `CHANGELOG.md` (#36).
+- Versão do pacote bumpada para **1.3.0** em `Cargo.toml`, `Cargo.lock` e
+  `.desktop`.
+
+## [1.2.1] — 2026-11-30
+
+### Corrigido
+
+- Os pacotes `.deb` e `.rpm` passaram a instalar o arquivo
+  `biblia-sagrada.desktop` e ícones em 48/128/256 px e SVG, de modo que o
+  aplicativo aparece no menu do Ubuntu/GNOME e em desktops Freedesktop.org.
+- Chaves de metadata RPM dos ícones corrigidas (`cargo rpm init` não as gera).
+
+### Pacotes
+
+- `biblia-sagrada_1.2.1-1_amd64.deb`
+- `biblia-sagrada-1.2.1-1.x86_64.rpm`
+- `biblia-sagrada-1.2.1-1.src.rpm`
+
+## [1.2.0] — 2026-11-30
+
+### Adicionado
+
+- Migração do aplicativo para Rust com eframe/egui e SQLite embutido
+  (`rusqlite` com `bundled`), substituindo a implementação Electron.
+- Busca por referência direta: `Gênesis 5,2`, `Gn 5:2`, `Jo 3:16`, `Sl 23:1`,
+  `Gênesis capítulo 5 versículo 2`.
+- Histórico de versículos visitados, com acesso rápido na tela Início.
+- Seletores e campos com cores coerentes nos temas claro e escuro.
+- Novo ícone: livro aberto em velino com cruz dourada.
+- Empacotamento com `cargo deb` e `cargo rpm`, substituindo o Electron Forge.
+
+### Removido
+
+- Toolchain Node.js/Electron e o diretório `.opencode/` do repositório (o skill
+  de design permanece instalado apenas localmente).
+
+### Pacotes
+
+- `biblia-sagrada_1.2.0-1_amd64.deb`
+- `biblia-sagrada-1.2.0-1.x86_64.rpm`
+- `biblia-sagrada-1.2.0-1.src.rpm`
+
+## [1.0.0] — 2025-08-17
+
+### Adicionado
+
+- Primeira versão oficial: leitura offline da Bíblia Sagrada King James
+  Atualizada em português, com busca, favoritos e anotações.
+- Pacote `biblia-sagrada_1.0.0_amd64.deb` publicado na GitHub Release cujo
+  título é `# 📢 Version 1.1.0 - Release Notes`.
+
+[1.3.0]: https://github.com/noejunior299/biblia-sagrada/compare/1.2.1...1.3.0
+[1.2.1]: https://github.com/noejunior299/biblia-sagrada/compare/1.2.0...1.2.1
+[1.2.0]: https://github.com/noejunior299/biblia-sagrada/compare/1.0.0...1.2.0
+[1.0.0]: https://github.com/noejunior299/biblia-sagrada/releases/tag/1.0.0
