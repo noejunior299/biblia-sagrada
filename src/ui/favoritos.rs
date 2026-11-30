@@ -1,0 +1,143 @@
+use eframe::egui;
+
+use crate::app::{BibliaApp, Pagina};
+use crate::data::models::Favorito;
+use crate::theme;
+
+thread_local! {
+    // 0 = mais recentes, 1 = referência.
+    static ORDEM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
+    let p = theme::palette(app.tema);
+
+    ui.add_space(24.0);
+    ui.label(
+        egui::RichText::new("Favoritos")
+            .size(24.0)
+            .strong()
+            .color(p.ink),
+    );
+    ui.label(
+        egui::RichText::new("Os versículos que você guardou.")
+            .size(13.0)
+            .color(p.ink_soft),
+    );
+    ui.add_space(18.0);
+
+    let fonte_campo = theme::font_id(app.familia_fonte, 14.0);
+    ui.add_sized(
+        [ui.available_width(), 36.0],
+        egui::TextEdit::singleline(&mut app.favoritos_termo)
+            .hint_text("Buscar nos favoritos")
+            .font(fonte_campo),
+    );
+
+    let ordem = ORDEM.get();
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let rotulo = if ordem == 0 {
+            "Ordenar: mais recentes"
+        } else {
+            "Ordenar: referência"
+        };
+        if ui.button(rotulo).clicked() {
+            ORDEM.set(if ordem == 0 { 1 } else { 0 });
+        }
+        ui.label(
+            egui::RichText::new(format!("{} guardados", app.favoritos.len()))
+                .size(12.0)
+                .color(p.ink_soft),
+        );
+    });
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(12.0);
+
+    let termo = app.favoritos_termo.trim().to_lowercase();
+    let mut itens: Vec<Favorito> = app
+        .favoritos
+        .iter()
+        .filter(|f| {
+            termo.is_empty()
+                || f.texto.to_lowercase().contains(termo.as_str())
+                || f.livro_nome.to_lowercase().contains(termo.as_str())
+                || crate::util::referencia(&f.abreviacao, f.capitulo, f.versiculo_numero)
+                    .to_lowercase()
+                    .contains(termo.as_str())
+        })
+        .cloned()
+        .collect();
+    if ordem == 0 {
+        itens.sort_by(|a, b| b.criado_em.cmp(&a.criado_em));
+    } else {
+        itens.sort_by(|a, b| {
+            (&a.livro_nome, a.capitulo, a.versiculo_numero).cmp(&(
+                &b.livro_nome,
+                b.capitulo,
+                b.versiculo_numero,
+            ))
+        });
+    }
+
+    if itens.is_empty() {
+        if app.favoritos.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Nenhum favorito ainda. Toque no coração ao lado de um versículo para guardá-lo aqui.",
+                )
+                .size(13.0)
+                .color(p.ink_soft),
+            );
+            ui.add_space(10.0);
+            if ui.button("Abrir a Bíblia").clicked() {
+                app.navegar(Pagina::Biblia);
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("Nenhum favorito corresponde à busca.")
+                    .size(13.0)
+                    .color(p.ink_soft),
+            );
+        }
+        ui.add_space(24.0);
+        return;
+    }
+
+    let corpo = egui::FontId::new(
+        app.tamanho_fonte.px() + 2.0,
+        egui::FontFamily::Name(theme::ESCRITURA.into()),
+    );
+    for f in &itens {
+        let id = f.versiculo_id;
+        let referencia = crate::util::referencia(&f.abreviacao, f.capitulo, f.versiculo_numero);
+        let texto = f.texto.clone();
+        let quando = crate::util::data_relativa(&f.criado_em);
+
+        ui.label(
+            egui::RichText::new(referencia)
+                .size(13.0)
+                .strong()
+                .color(p.gold),
+        );
+        ui.label(egui::RichText::new(texto).font(corpo.clone()).color(p.ink));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(quando).size(11.0).color(p.ink_soft));
+            if ui.button("Ler").clicked() {
+                app.abrir_versiculo(id);
+            }
+            if ui.button("Copiar").clicked() {
+                app.copiar(id);
+            }
+            if ui.button("Remover").clicked() {
+                app.toggle_favorito(id);
+                app.recarregar_colecoes();
+            }
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(12.0);
+    }
+    ui.add_space(24.0);
+}

@@ -1,0 +1,174 @@
+//! Modelos de dados do contrato (docs/rust-api-contract.md).
+//!
+//! Nomes em pt-BR, campos e derives conforme o contrato. Datas são TEXT ISO
+//! (`CURRENT_TIMESTAMP` do SQLite, isto é, `YYYY-MM-DD HH:MM:SS`).
+
+use std::fmt;
+
+/// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Testamento {
+    Antigo,
+    Novo,
+}
+
+impl Testamento {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Testamento::Antigo => "Antigo",
+            Testamento::Novo => "Novo",
+        }
+    }
+}
+
+impl fmt::Display for Testamento {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Livro {
+    pub id: i64,
+    pub nome: String,
+    pub abreviacao: String,
+    pub testamento: Testamento,
+    pub ordem: i32,
+    pub capitulos_total: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Versiculo {
+    pub id: i64,
+    pub livro_id: i64,
+    pub capitulo: i32,
+    pub numero: i32,
+    pub texto: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Favorito {
+    pub id: i64,
+    pub versiculo_id: i64,
+    pub criado_em: String,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub versiculo_numero: i32,
+    pub texto: String,
+    pub testamento: Testamento,
+}
+
+#[derive(Debug, Clone)]
+pub struct Anotacao {
+    pub id: i64,
+    pub versiculo_id: i64,
+    pub titulo: String,
+    pub conteudo: String,
+    pub criado_em: String,
+    pub atualizado_em: String,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub versiculo_numero: i32,
+    pub texto: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Historico {
+    pub id: i64,
+    pub livro_id: i64,
+    pub capitulo: i32,
+    pub acessado_em: String,
+    pub livro_nome: String,
+    pub abreviacao: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultadoBusca {
+    pub versiculo_id: i64,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub versiculo_numero: i32,
+    pub texto: String,
+    pub testamento: Testamento,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Estatisticas {
+    pub total_versiculos: i64,
+    pub total_livros: i64,
+    pub total_favoritos: i64,
+    pub total_anotacoes: i64,
+    pub capitulos_visitados: i64,
+    pub ultimo_acesso: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tema {
+    Claro,
+    Escuro,
+    Sistema,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TamanhoFonte {
+    Pequena,
+    Media,
+    Grande,
+    ExtraGrande,
+}
+
+impl TamanhoFonte {
+    pub fn px(&self) -> f32 {
+        match self {
+            TamanhoFonte::Pequena => 14.0,
+            TamanhoFonte::Media => 16.0,
+            TamanhoFonte::Grande => 18.0,
+            TamanhoFonte::ExtraGrande => 20.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FamiliaFonte {
+    Serif,
+    Sans,
+    Mono,
+}
+
+#[derive(Debug, Clone)]
+pub struct Configuracoes {
+    pub tema: Tema,
+    pub tamanho_fonte: TamanhoFonte,
+    pub familia_fonte: FamiliaFonte,
+    pub mostrar_numeros: bool,
+    pub versao_biblia: String,
+}
+
+impl Default for Configuracoes {
+    fn default() -> Self {
+        Self {
+            tema: Tema::Claro,
+            tamanho_fonte: TamanhoFonte::Media,
+            familia_fonte: FamiliaFonte::Serif,
+            mostrar_numeros: true,
+            versao_biblia: "King James em Português".to_string(),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, BibliaError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum BibliaError {
+    #[error("erro no banco de dados: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("erro ao processar JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("erro de entrada/saída: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Outro(String),
+}

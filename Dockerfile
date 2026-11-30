@@ -1,63 +1,22 @@
-# Multi-stage Dockerfile para build da Bíblia Sagrada
-FROM node:18-bullseye as builder
+# Bíblia Sagrada — build Rust (sem Node.js/Electron)
+FROM rust:1.100-bookworm AS builder
 
-# Instalar dependências do sistema necessárias para o Electron
-RUN apt-get update && apt-get install -y \
-    libnss3-dev \
-    libatk-bridge2.0-dev \
-    libxkbcommon-dev \
-    libxcomposite-dev \
-    libxdamage-dev \
-    libxrandr-dev \
-    libgbm-dev \
-    libxss-dev \
-    libasound2-dev \
-    libgtk-3-dev \
-    build-essential \
-    python3 \
-    python3-distutils \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+    libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev libasound2-dev \
+    libfontconfig1-dev && rm -rf /var/lib/apt/lists/*
 
-# Definir diretório de trabalho
 WORKDIR /app
+COPY . .
+RUN cargo build --release --locked
 
-# Copiar arquivos de configuração
-COPY package*.json ./
-COPY tsconfig.json ./
-COPY tailwind.config.js ./
-COPY postcss.config.js ./
-COPY forge.config.ts ./
-COPY vite*.config.ts ./
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libx11-6 libxkbcommon0 libxkbcommon-x11-0 \
+    libwayland-client0 libxrandr2 libxi6 libgl1 libasound2 \
+    libfontconfig1 libgtk-3-0 && rm -rf /var/lib/apt/lists/*
 
-# Instalar dependências
-RUN npm ci --only=production=false
+COPY --from=builder /app/target/release/biblia-sagrada /usr/local/bin/biblia-sagrada
+COPY --from=builder /app/assets/icon-256.png /usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png
 
-# Copiar código fonte
-COPY src/ ./src/
-COPY index.html ./
-COPY assets/ ./assets/
-
-# Definir variáveis de ambiente para build
-ENV NODE_ENV=production
-ENV ELECTRON_CACHE=/tmp/electron-cache
-ENV ELECTRON_BUILDER_CACHE=/tmp/electron-builder-cache
-
-# Criar diretórios de cache
-RUN mkdir -p $ELECTRON_CACHE $ELECTRON_BUILDER_CACHE
-
-# Build do aplicativo
-RUN npm run build
-
-# Gerar pacote .deb
-RUN npm run make:deb
-
-# Stage final para extração dos artefatos
-FROM alpine:latest as output
-
-WORKDIR /output
-
-# Copiar artefatos de build
-COPY --from=builder /app/out/ ./
-
-# Comando padrão
-CMD ["sh", "-c", "find . -name '*.deb' -exec cp {} /host/ \\;"]
+ENTRYPOINT ["/usr/local/bin/biblia-sagrada"]

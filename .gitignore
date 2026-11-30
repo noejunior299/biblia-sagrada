@@ -92,3 +92,14 @@ typings/
 
 # Electron-Forge
 out/
+
+# Rust
+/target/
+**/*.rs.bk
+*.db
+*.db-wal
+*.db-shm
+biblia.db*
+
+# Screenshots temporários
+/docs/screenshots/tmp/

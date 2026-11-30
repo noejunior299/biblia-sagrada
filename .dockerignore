@@ -1,0 +1,9 @@
+.git/
+target/
+.vite/
+out/
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+docs/screenshots/
