@@ -101,6 +101,58 @@ pub fn escritura_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(ESCRITURA.into()))
 }
 
+/// Menor alvo de clique/toque aceito no design system (px).
+pub const ALVO_MINIMO: f32 = 24.0;
+
+/// Filete dourado de foco, desenhado por fora do widget.
+///
+/// O egui usa `widgets.active` para marcar o foco dos botões **com moldura**;
+/// `Button::frame(false)` não desenha moldura alguma. Este desenho explicita
+/// o mesmo filete nos controles sem moldura.
+pub fn foco_visivel(ui: &egui::Ui, resposta: &egui::Response, p: &Palette) {
+    if resposta.has_focus() {
+        ui.painter().rect_stroke(
+            resposta.rect.expand(2.0),
+            egui::CornerRadius::same(4),
+            Stroke::new(1.0_f32, p.gold),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// Botão de ação discreto sobre o texto bíblico.
+///
+/// Usa palavras em vez de glifos de ícone (a fonte embutida não cobre esses
+/// caracteres e eles apareceriam como "?"), no mínimo 24×24 px, com dica
+/// explicativa e foco dourado mesmo sem moldura.
+pub fn botao_acao(
+    ui: &mut egui::Ui,
+    rotulo: &str,
+    dica: &str,
+    cor: Color32,
+    p: &Palette,
+) -> egui::Response {
+    let resposta = ui.add(
+        egui::Button::new(egui::RichText::new(rotulo).size(12.0).color(cor))
+            .frame(false)
+            .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
+    );
+    let resposta = resposta.on_hover_text(dica);
+    foco_visivel(ui, &resposta, p);
+    resposta
+}
+
+/// Linha discreta de metadados: rótulo à esquerda, valor à direita.
+/// Sem card, sem sombra, sem caixa alta — usada em Sobre e Configurações.
+pub fn linha(ui: &mut egui::Ui, rotulo: &str, valor: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(rotulo).size(12.0).color(p.ink_soft));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(valor).size(12.0).color(p.ink));
+        });
+    });
+}
+
 /// Aplica tema, cores e escala tipográfica. Chamado sempre que uma preferência muda.
 pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: FamiliaFonte) {
     let p = palette(tema);
@@ -191,6 +243,8 @@ pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: Fa
     style
         .text_styles
         .insert(TextStyle::Name(UI_FONTE.into()), font_id(familia, 14.0));
+    // 12 px de texto + 2 × 6 px de padding = 24 px de altura mínima de alvo.
+    style.spacing.button_padding = egui::vec2(8.0, 6.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(std::sync::Arc::new(style));

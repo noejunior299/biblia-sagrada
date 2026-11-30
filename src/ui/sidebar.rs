@@ -5,7 +5,7 @@ use crate::theme::{self, Palette};
 
 /// Conteúdo do painel lateral de 220 px (o painel é criado pelo chamador).
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
-    let p = theme::palette(app.tema);
+    let p = theme::palette(app.tema_efetivo());
 
     ui.add_space(22.0);
     ui.horizontal(|ui| {
@@ -34,7 +34,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             );
             ui.label(
                 egui::RichText::new("Leitura e oração")
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.ink_soft),
             );
         });
@@ -65,14 +65,32 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(10.0);
     ui.label(
         egui::RichText::new("Bíblia King James")
-            .size(11.0)
+            .size(12.0)
             .color(p.ink_soft),
     );
     ui.label(
         egui::RichText::new("Versão em Português")
-            .size(11.0)
+            .size(12.0)
             .color(p.ink_soft),
     );
+    ui.add_space(12.0);
+
+    // O painel é ocultado pelo App quando recolhido; a reabertura fica no
+    // menu Visualizar. Aqui o gesto de recolher tem alvo confortável e dica.
+    let recolher = ui.add_sized(
+        [ui.available_width(), theme::ALVO_MINIMO],
+        egui::Button::new(
+            egui::RichText::new("Recolher menu")
+                .size(12.0)
+                .color(p.ink_soft),
+        ),
+    );
+    if recolher
+        .on_hover_text("Ocultar o menu para dar mais espaço à leitura")
+        .clicked()
+    {
+        app.toggle_sidebar();
+    }
     ui.add_space(18.0);
 }
 
@@ -93,8 +111,11 @@ fn item(
         let rotulo = nome.to_owned();
         let botao = egui::Button::new(egui::RichText::new(rotulo).color(cor))
             .fill(if ativo { p.gold_wash } else { p.surface })
-            .frame(false);
-        if ui.add_sized([ui.available_width(), 30.0], botao).clicked() {
+            .frame(false)
+            .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
+        let resposta = ui.add_sized([ui.available_width(), 30.0], botao);
+        theme::foco_visivel(ui, &resposta, p);
+        if resposta.clicked() {
             app.navegar(pagina);
         }
     });

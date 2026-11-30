@@ -5,20 +5,26 @@
 //!   O comando `rebuild` do FTS5 não funciona com este schema (as colunas
 //!   `livro_nome`/`capitulo`/`numero` não existem em `versiculos`), por isso a
 //!   reindexação é feita com um `INSERT ... SELECT` pelos mesmos valores dos
-//!   triggers; em uma instalação nova os próprios triggers indexam a importação.
+//!   triggers. Na importação inicial os triggers são removidos, o KJA entra em
+//!   uma única transação e o índice é populado uma vez depois do commit.
 //! - Se o SQLite foi compilado sem FTS5, a busca cai para `LIKE` automaticamente.
 //! - A importação do KJA.json só acontece quando `COUNT(versiculos) = 0`,
 //!   preservando favoritos, anotações e histórico do usuário.
+//! - `synchronous=NORMAL` é mantido; ao final da importação/reindexação é
+//!   executado `PRAGMA wal_checkpoint(TRUNCATE)` para não deixar um `-wal` grande.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{Datelike, Local};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
     HistoricoVersiculo, Livro, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
+    VERSAO_EXPORTACAO,
 };
 use crate::data::seed::{self, VersiculoSeed};
 use crate::util::normalizar;
@@ -83,12 +89,15 @@ CREATE INDEX IF NOT EXISTS idx_historico_livro ON historico_leitura(livro_id);
 CREATE INDEX IF NOT EXISTS idx_historico_versiculos_versiculo ON historico_versiculos(versiculo_id);
 "#;
 
-const FTS_SQL: &str = r#"
+const FTS_TABELA_SQL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS versiculos_fts USING fts5(
     livro_nome, capitulo, numero, texto,
     content='versiculos', content_rowid='id',
     tokenize='unicode61 remove_diacritics 2'
 );
+"#;
+
+const FTS_TRIGGERS_SQL: &str = r#"
 CREATE TRIGGER IF NOT EXISTS versiculos_ai AFTER INSERT ON versiculos BEGIN
     INSERT INTO versiculos_fts(rowid, livro_nome, capitulo, numero, texto)
     SELECT new.id, l.nome, new.capitulo, new.numero, new.texto
@@ -111,6 +120,14 @@ CREATE TRIGGER IF NOT EXISTS versiculos_au AFTER UPDATE ON versiculos BEGIN
 END;
 "#;
 
+/// Remove só os triggers: a tabela FTS é preservada e reindexada em massa.
+const DROPAR_TRIGGERS_FTS_SQL: &str = r#"
+DROP TRIGGER IF EXISTS versiculos_ai;
+DROP TRIGGER IF EXISTS versiculos_ad;
+DROP TRIGGER IF EXISTS versiculos_au;
+"#;
+
+/// Descarta uma tabela FTS incompatível (ou sem FTS5) junto com seus triggers.
 const DROPAR_FTS_SQL: &str = r#"
 DROP TRIGGER IF EXISTS versiculos_ai;
 DROP TRIGGER IF EXISTS versiculos_ad;
@@ -128,6 +145,9 @@ const CONFIG_PADRAO: &[(&str, &str)] = &[
     ("familia_fonte", "serif"),
     ("mostrar_numeros", "true"),
     ("versao_biblia", "King James em Português"),
+    ("backup_automatico", "true"),
+    ("notificacao_versiculo_dia", "true"),
+    ("formato_exportacao", "json"),
 ];
 
 /// Aliases aceitos pelo parser de referência. O alvo é sempre uma abreviação
@@ -181,6 +201,10 @@ const PALAVRAS_REFERENCIA: &[&str] = &[
 pub struct SqliteBibliaService {
     conn: Connection,
     fts: bool,
+    /// Último versículo registrado nesta sessão (issue #34). Evita o
+    /// `DELETE`+`INSERT` duplicado quando o chamador registra o mesmo versículo
+    /// duas vezes seguidas; um acesso a outro versículo libera a proteção.
+    ultimo_registrado: Cell<Option<i64>>,
 }
 
 impl SqliteBibliaService {
@@ -231,17 +255,37 @@ impl SqliteBibliaService {
         if sql_fts.is_some() && !fts_compativel && conn.execute_batch(DROPAR_FTS_SQL).is_err() {
             fts = false;
         }
-        if fts && conn.execute_batch(FTS_SQL).is_err() {
+        if fts
+            && (conn.execute_batch(FTS_TABELA_SQL).is_err()
+                || conn.execute_batch(FTS_TRIGGERS_SQL).is_err())
+        {
             // SQLite sem FTS5: a busca usa o fallback LIKE.
             fts = false;
         }
 
-        if importar {
-            importar_kja(&conn)?;
-        }
+        #[cfg(debug_assertions)]
+        let cronometro = std::time::Instant::now();
 
-        if fts && !importar {
-            // Reindexa apenas se o índice estiver vazio (banco migrado de versão antiga).
+        if importar {
+            // Sem triggers durante a carga: 31.102 inserções não pagam, cada
+            // uma, por uma consulta auxiliar no FTS. O índice é populado uma
+            // única vez, depois do commit.
+            if fts && conn.execute_batch(DROPAR_TRIGGERS_FTS_SQL).is_err() {
+                fts = false;
+            }
+            importar_kja(&conn)?;
+            if fts {
+                popular_fts(&conn)?;
+                conn.execute_batch(FTS_TRIGGERS_SQL)?;
+            }
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[biblia-sagrada] importação em lote do KJA concluída em {:?}",
+                cronometro.elapsed()
+            );
+        } else if fts {
+            // Banco migrado de versão antiga: reindexa só se o índice estiver
+            // vazio (a presença de "Deus" serve de sentinela).
             let indexado: i64 = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM versiculos_fts WHERE versiculos_fts MATCH 'Deus')",
@@ -259,7 +303,15 @@ impl SqliteBibliaService {
             conn.execute_batch("PRAGMA user_version = 1;")?;
         }
 
-        Ok(Self { conn, fts })
+        // #43: após a importação/reindexação, devolve o `-wal` ao tamanho
+        // mínimo. `synchronous=NORMAL` (acima) permanece inalterado.
+        checkpoint_wal(&conn)?;
+
+        Ok(Self {
+            conn,
+            fts,
+            ultimo_registrado: Cell::new(None),
+        })
     }
 
     pub fn livros(&self) -> Result<Vec<Livro>> {
@@ -541,7 +593,14 @@ impl SqliteBibliaService {
 
     /// Registra o acesso direto a um versículo, mantendo no máximo 50 entradas.
     /// Acessos repetidos ao mesmo versículo substituem o anterior (dedupe).
+    ///
+    /// Uma segunda chamada consecutiva com o mesmo id é ignorada: não cria
+    /// linha nova nem reescreve `acessado_em` (#34). Se outro versículo foi
+    /// registrado no meio, o reacesso volta a trazer o versículo ao topo.
     pub fn registrar_versiculo(&self, versiculo_id: i64) -> Result<()> {
+        if self.ultimo_registrado.get() == Some(versiculo_id) {
+            return Ok(());
+        }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM historico_versiculos WHERE versiculo_id = ?1",
@@ -557,6 +616,7 @@ impl SqliteBibliaService {
             [],
         )?;
         tx.commit()?;
+        self.ultimo_registrado.set(Some(versiculo_id));
         Ok(())
     }
 
@@ -586,6 +646,7 @@ impl SqliteBibliaService {
     }
 
     /// Busca por referência (ex.: `Gn 5,2`, `Gênesis capítulo 5 versículo 2`).
+    /// Com apenas um número devolve os versículos do capítulo (`Gn 1`).
     /// Aceita até 10 resultados em ordem canônica; termo inválido => lista vazia.
     pub fn buscar_por_referencia(&self, termo: &str) -> Result<Vec<ResultadoBusca>> {
         let normalizado = normalizar(termo);
@@ -657,37 +718,57 @@ impl SqliteBibliaService {
                 }
             }
         }
-        if numeros.len() < 2 || numeros[0] <= 0 || numeros[1] <= 0 {
+        // Um número só é capítulo (`Gn 1`, `Gênesis capítulo 1`); com dois,
+        // o segundo é o versículo. Números não positivos invalidam a referência.
+        let capitulo = match numeros.first() {
+            Some(&n) if n > 0 => n,
+            _ => return Ok(Vec::new()),
+        };
+        if numeros.get(1).is_some_and(|&n| n <= 0) {
             return Ok(Vec::new());
         }
-        let (capitulo, numero) = (numeros[0], numeros[1]);
+        let filtro_versiculo = numeros
+            .get(1)
+            .map(|n| format!(" AND v.numero = {n}"))
+            .unwrap_or_default();
 
         // Valores são i32/i64 obtidos do próprio banco/parser: seguros na SQL.
         let sql = format!(
             "SELECT {COLUNAS_BUSCA} FROM versiculos v \
              JOIN livros l ON v.livro_id = l.id \
-             WHERE v.livro_id = {livro_id} AND v.capitulo = {capitulo} AND v.numero = {numero} \
+             WHERE v.livro_id = {livro_id} AND v.capitulo = {capitulo}{filtro_versiculo} \
              ORDER BY l.ordem, v.capitulo, v.numero LIMIT 10"
         );
         self.executar_busca(&sql, None)
     }
 
-    /// Versículo determinístico do dia: `diaDoAno % total`, um único algoritmo.
+    /// Versículo determinístico do dia (#22).
+    ///
+    /// O dia do ano escolhe primeiro um dos 66 livros e depois um versículo
+    /// dentro dele, de modo que os 366 dias percorrem todos os livros. A mesma
+    /// data devolve sempre o mesmo versículo.
     pub fn versiculo_dia(&self) -> Result<Option<(Versiculo, String)>> {
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM versiculos", [], |r| r.get(0))?;
-        if total == 0 {
+        let livros = self.livros()?;
+        if livros.is_empty() {
             return Ok(None);
         }
         let dia_do_ano = Local::now().ordinal() as i64; // 1..=366
-        let indice = dia_do_ano % total;
+        let livro = &livros[indice_versiculo_dia(dia_do_ano, livros.len())];
+        let total_livro: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM versiculos WHERE livro_id = ?1",
+            params![livro.id],
+            |r| r.get(0),
+        )?;
+        if total_livro == 0 {
+            return Ok(None);
+        }
+        let offset = offset_versiculo_dia(dia_do_ano, total_livro);
         self.conn
             .query_row(
                 "SELECT v.id, v.livro_id, v.capitulo, v.numero, v.texto, l.nome \
                  FROM versiculos v JOIN livros l ON v.livro_id = l.id \
-                 ORDER BY v.id LIMIT 1 OFFSET ?1",
-                params![indice],
+                 WHERE v.livro_id = ?1 ORDER BY v.id LIMIT 1 OFFSET ?2",
+                params![livro.id, offset],
                 |r| Ok((versiculo_de(r, 0), r.get(5)?)),
             )
             .optional()
@@ -753,6 +834,16 @@ impl SqliteBibliaService {
         if let Some(v) = valores.get("versao_biblia") {
             cfg.versao_biblia = v.clone();
         }
+        if let Some(v) = valores.get("backup_automatico") {
+            cfg.backup_automatico = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+        }
+        if let Some(v) = valores.get("notificacao_versiculo_dia") {
+            cfg.notificacao_versiculo_dia =
+                v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+        }
+        if let Some(v) = valores.get("formato_exportacao") {
+            cfg.formato_exportacao = v.clone();
+        }
         Ok(cfg)
     }
 
@@ -764,10 +855,9 @@ impl SqliteBibliaService {
         Ok(())
     }
 
-    /// Exporta favoritos, anotações e configurações como JSON legível.
+    /// Exporta favoritos, anotações, configurações e histórico como JSON legível.
+    /// A chave `schema_versao` permite validar o arquivo na importação (#23).
     pub fn exportar(&self, caminho: &Path) -> Result<()> {
-        use serde_json::{json, Value};
-
         let favoritos: Vec<Value> = self
             .favoritos()?
             .into_iter()
@@ -804,26 +894,315 @@ impl SqliteBibliaService {
                 })
             })
             .collect();
+        let historico: Vec<Value> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, livro_id, capitulo, acessado_em FROM historico_leitura \
+                 ORDER BY acessado_em DESC, id DESC",
+            )?;
+            let linhas = stmt.query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "livro_id": r.get::<_, i64>(1)?,
+                    "capitulo": r.get::<_, i32>(2)?,
+                    "acessado_em": r.get::<_, String>(3)?,
+                }))
+            })?;
+            linhas.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let historico_versiculos: Vec<Value> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, versiculo_id, acessado_em FROM historico_versiculos \
+                 ORDER BY acessado_em DESC, id DESC",
+            )?;
+            let linhas = stmt.query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "versiculo_id": r.get::<_, i64>(1)?,
+                    "acessado_em": r.get::<_, String>(2)?,
+                }))
+            })?;
+            linhas.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
         let cfg = self.configuracoes()?;
         let documento = json!({
+            "schema_versao": VERSAO_EXPORTACAO,
+            "schema_version": VERSAO_EXPORTACAO,
             "favoritos": favoritos,
             "anotacoes": anotacoes,
+            "historico": historico,
+            "historico_versiculos": historico_versiculos,
             "configuracoes": {
                 "tema": tema_para_str(cfg.tema),
                 "tamanho_fonte": tamanho_para_str(cfg.tamanho_fonte),
                 "familia_fonte": familia_para_str(cfg.familia_fonte),
                 "mostrar_numeros": cfg.mostrar_numeros,
                 "versao_biblia": cfg.versao_biblia,
+                "backup_automatico": cfg.backup_automatico,
+                "notificacao_versiculo_dia": cfg.notificacao_versiculo_dia,
+                "formato_exportacao": cfg.formato_exportacao,
             },
         });
         let conteudo = serde_json::to_string_pretty(&documento)?;
         std::fs::write(caminho, conteudo)?;
         Ok(())
     }
+
+    /// Linhas legíveis de favoritos e anotações, com referências em pt-BR (#31).
+    fn linhas_relatorio(&self) -> Result<Vec<String>> {
+        let mut linhas = Vec::new();
+        for favorito in self.favoritos()? {
+            linhas.push(format!(
+                "{} — {}",
+                crate::util::referencia(
+                    &favorito.abreviacao,
+                    favorito.capitulo,
+                    favorito.versiculo_numero
+                ),
+                favorito.texto
+            ));
+        }
+        for anotacao in self.anotacoes()? {
+            linhas.push(format!(
+                "{} — {}: {}",
+                crate::util::referencia(
+                    &anotacao.abreviacao,
+                    anotacao.capitulo,
+                    anotacao.versiculo_numero
+                ),
+                anotacao.titulo,
+                anotacao.conteudo
+            ));
+        }
+        Ok(linhas)
+    }
+
+    /// Exporta favoritos e anotações em texto simples (#31).
+    pub fn exportar_txt(&self, caminho: &Path) -> Result<()> {
+        crate::data::export::escrever_txt(
+            caminho,
+            "Bíblia Sagrada — favoritos e anotações",
+            &self.linhas_relatorio()?,
+        )
+    }
+
+    /// Exporta favoritos e anotações em PDF de uma página (#31).
+    pub fn exportar_pdf(&self, caminho: &Path) -> Result<()> {
+        crate::data::export::escrever_pdf(
+            caminho,
+            "Biblia Sagrada - favoritos e anotacoes",
+            &self.linhas_relatorio()?,
+        )
+    }
+
+    /// Copia o banco para `backups/` com rotação de 7 arquivos (#31).
+    /// Retorna `None` quando o banco é em memória. Quem decide se o backup
+    /// automático está ligado é o chamador (`BibliaApp`), via configurações.
+    pub fn fazer_backup_automatico(&self) -> Result<Option<std::path::PathBuf>> {
+        let Some(dir) = dirs::data_local_dir() else {
+            return Ok(None);
+        };
+        let dir = dir.join("biblia-sagrada");
+        let origem = dir.join("biblia.db");
+        if !origem.exists() {
+            return Ok(None);
+        }
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(&backups)?;
+        let destino = backups.join(format!(
+            "biblia-{}.db",
+            chrono::Local::now().format("%Y-%m-%d")
+        ));
+        std::fs::copy(&origem, &destino)?;
+
+        let mut arquivos: Vec<_> = std::fs::read_dir(&backups)?
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name().to_string_lossy().starts_with("biblia-")
+                    && e.path().extension().is_some_and(|ext| ext == "db")
+            })
+            .collect();
+        arquivos.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        while arquivos.len() > 7 {
+            if let Some(antigo) = arquivos.first() {
+                let _ = std::fs::remove_file(antigo.path());
+            }
+            arquivos.remove(0);
+        }
+        Ok(Some(destino))
+    }
+
+    /// Importa um arquivo produzido por [`Self::exportar`] (#23).
+    ///
+    /// Valida a versão do schema (exports sem a chave são tratados como
+    /// versão 1) e substitui favoritos, anotações, configurações e histórico
+    /// em uma única transação, com rollback em qualquer erro. O texto
+    /// bíblico nunca é apagado.
+    pub fn importar(&self, caminho: &Path) -> Result<()> {
+        let conteudo = std::fs::read_to_string(caminho)?;
+        let documento: Value = serde_json::from_str(&conteudo)?;
+        let objeto = documento.as_object().ok_or_else(|| {
+            BibliaError::Outro("arquivo de importação deve ser um objeto JSON".into())
+        })?;
+        let versao = versao_exportacao(objeto)?;
+        if versao != VERSAO_EXPORTACAO {
+            return Err(BibliaError::Outro(format!(
+                "versão de schema {versao} não suportada (esperada {VERSAO_EXPORTACAO})"
+            )));
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM favoritos", [])?;
+        tx.execute("DELETE FROM anotacoes", [])?;
+        tx.execute("DELETE FROM historico_leitura", [])?;
+        tx.execute("DELETE FROM historico_versiculos", [])?;
+
+        for (i, item) in lista(&documento, "favoritos")?.iter().enumerate() {
+            let ctx = format!("favoritos[{i}]");
+            let obj = item
+                .as_object()
+                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+            existe_versiculo(&tx, versiculo_id, &ctx)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO favoritos (id, versiculo_id, criado_em) \
+                 VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP))",
+                params![
+                    obj.get("id").and_then(Value::as_i64),
+                    versiculo_id,
+                    obj.get("criado_em").and_then(Value::as_str),
+                ],
+            )?;
+        }
+
+        for (i, item) in lista(&documento, "anotacoes")?.iter().enumerate() {
+            let ctx = format!("anotacoes[{i}]");
+            let obj = item
+                .as_object()
+                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+            existe_versiculo(&tx, versiculo_id, &ctx)?;
+            let titulo = campo_texto(obj, "titulo", &ctx)?;
+            let conteudo = campo_texto(obj, "conteudo", &ctx)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO anotacoes \
+                 (id, versiculo_id, titulo, conteudo, criado_em, atualizado_em) \
+                 VALUES (?1, ?2, ?3, ?4, COALESCE(?5, CURRENT_TIMESTAMP), \
+                 COALESCE(?6, CURRENT_TIMESTAMP))",
+                params![
+                    obj.get("id").and_then(Value::as_i64),
+                    versiculo_id,
+                    titulo,
+                    conteudo,
+                    obj.get("criado_em").and_then(Value::as_str),
+                    obj.get("atualizado_em").and_then(Value::as_str),
+                ],
+            )?;
+        }
+
+        for (i, item) in lista(&documento, "historico")?.iter().enumerate() {
+            let ctx = format!("historico[{i}]");
+            let obj = item
+                .as_object()
+                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+            let livro_id = campo_id(obj, "livro_id", &ctx)?;
+            let capitulo = campo_id(obj, "capitulo", &ctx)?;
+            let existe: i64 = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                params![livro_id],
+                |r| r.get(0),
+            )?;
+            if existe == 0 {
+                return Err(BibliaError::Outro(format!(
+                    "{ctx}: livro {livro_id} não existe"
+                )));
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO historico_leitura \
+                 (id, livro_id, capitulo, acessado_em) \
+                 VALUES (?1, ?2, ?3, COALESCE(?4, CURRENT_TIMESTAMP))",
+                params![
+                    obj.get("id").and_then(Value::as_i64),
+                    livro_id,
+                    capitulo,
+                    obj.get("acessado_em").and_then(Value::as_str),
+                ],
+            )?;
+        }
+
+        for (i, item) in lista(&documento, "historico_versiculos")?
+            .iter()
+            .enumerate()
+        {
+            let ctx = format!("historico_versiculos[{i}]");
+            let obj = item
+                .as_object()
+                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+            existe_versiculo(&tx, versiculo_id, &ctx)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO historico_versiculos \
+                 (id, versiculo_id, acessado_em) \
+                 VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP))",
+                params![
+                    obj.get("id").and_then(Value::as_i64),
+                    versiculo_id,
+                    obj.get("acessado_em").and_then(Value::as_str),
+                ],
+            )?;
+        }
+
+        if let Some(config) = documento.get("configuracoes") {
+            let config = config.as_object().ok_or_else(|| {
+                BibliaError::Outro("campo 'configuracoes' deve ser um objeto".into())
+            })?;
+            for (chave, valor) in config {
+                let texto = match valor {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Null => continue,
+                    _ => {
+                        return Err(BibliaError::Outro(format!(
+                            "configuracoes.{chave}: valor escalar esperado"
+                        )))
+                    }
+                };
+                tx.execute(
+                    "INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?1, ?2)",
+                    params![chave, texto],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        self.ultimo_registrado.set(None);
+        checkpoint_wal(&self.conn)?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Auxiliares
+
+/// Escolhe um livro (índice 0..n_livros) para cada dia do ano. Distribuir
+/// primeiro entre os livros garante que os 66 sejam visitados ao longo do ano;
+/// projetar o dia diretamente nos 31.102 versículos deixava alguns de fora.
+fn indice_versiculo_dia(dia_do_ano: i64, n_livros: usize) -> usize {
+    if n_livros == 0 {
+        return 0;
+    }
+    let dia = dia_do_ano.clamp(1, 366);
+    (((dia - 1) as usize * n_livros) / 366).min(n_livros - 1)
+}
+
+/// Deslocamento determinístico dentro do livro escolhido para o dia.
+fn offset_versiculo_dia(dia_do_ano: i64, total_versos: i64) -> i64 {
+    if total_versos <= 0 {
+        return 0;
+    }
+    (dia_do_ano.clamp(1, 366) * 7919) % total_versos
+}
 
 /// Insere uma chave de resolução de livro sem rebaixar prioridades já definidas.
 fn registrar_chave(
@@ -838,6 +1217,89 @@ fn registrar_chave(
             chaves.insert(chave, (id, prioridade));
         }
     }
+}
+
+/// Força a truncação do `-wal` sem alterar `synchronous=NORMAL` (#43).
+fn checkpoint_wal(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
+/// Lista JSON opcional: chave ausente/nula equivale a lista vazia (exports antigos).
+const LISTA_VAZIA: &[Value] = &[];
+
+fn lista<'a>(documento: &'a Value, chave: &str) -> Result<&'a [Value]> {
+    match documento.get(chave) {
+        None | Some(Value::Null) => Ok(LISTA_VAZIA),
+        Some(Value::Array(v)) => Ok(v.as_slice()),
+        Some(_) => Err(BibliaError::Outro(format!(
+            "campo '{chave}' deveria ser uma lista"
+        ))),
+    }
+}
+
+/// Lê a versão de um export; aceita as grafias usadas pelo app e pelo legado.
+/// Sem chave, o arquivo é considerado versão 1.
+fn versao_exportacao(objeto: &serde_json::Map<String, Value>) -> Result<u32> {
+    for chave in [
+        "schema_versao",
+        "schema_version",
+        "versao_schema",
+        "versao",
+        "version",
+    ] {
+        let Some(valor) = objeto.get(chave) else {
+            continue;
+        };
+        if valor.is_null() {
+            continue;
+        }
+        let texto = match valor {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.trim().to_string(),
+            _ => {
+                return Err(BibliaError::Outro(format!(
+                    "campo '{chave}' de versão de schema inválido"
+                )))
+            }
+        };
+        return texto
+            .parse::<u32>()
+            .map_err(|_| BibliaError::Outro(format!("versão de schema inválida: {texto}")));
+    }
+    Ok(1)
+}
+
+fn campo_id(obj: &serde_json::Map<String, Value>, chave: &str, ctx: &str) -> Result<i64> {
+    obj.get(chave)
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| {
+            BibliaError::Outro(format!(
+                "{ctx}: campo '{chave}' deve ser um inteiro positivo"
+            ))
+        })
+}
+
+fn campo_texto(obj: &serde_json::Map<String, Value>, chave: &str, ctx: &str) -> Result<String> {
+    obj.get(chave)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| BibliaError::Outro(format!("{ctx}: campo '{chave}' deve ser texto")))
+}
+
+fn existe_versiculo(conn: &Connection, id: i64, ctx: &str) -> Result<()> {
+    let existe: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM versiculos WHERE id = ?1)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if existe == 0 {
+        return Err(BibliaError::Outro(format!(
+            "{ctx}: versículo {id} não existe"
+        )));
+    }
+    Ok(())
 }
 
 fn inserir_configuracoes_padrao(conn: &Connection) -> Result<()> {
@@ -1202,8 +1664,23 @@ mod testes {
         let (v, nome) = s.versiculo_dia().unwrap().unwrap();
         assert!(v.id >= 1 && v.id <= 31_102);
         assert!(!nome.is_empty());
-        let esperado = (chrono::Local::now().ordinal() as i64) % 31_102;
-        assert_eq!(v.id, esperado + 1);
+        // Determinístico dentro da mesma sessão.
+        let (repete, _) = s.versiculo_dia().unwrap().unwrap();
+        assert_eq!(v.id, repete.id);
+    }
+
+    #[test]
+    fn versiculo_do_dia_cobre_todos_os_livros() {
+        let mut livros = std::collections::HashSet::new();
+        for dia in 1..=366 {
+            let indice = indice_versiculo_dia(dia, 66);
+            assert!(indice < 66, "dia {dia} fora do intervalo");
+            assert_eq!(indice, indice_versiculo_dia(dia, 66));
+            let _ = livros.insert(indice); // dias diferentes podem cair no mesmo livro
+        }
+        assert_eq!(livros.len(), 66, "nem todos os livros foram visitados");
+        assert_eq!(indice_versiculo_dia(1, 66), 0);
+        assert_eq!(indice_versiculo_dia(366, 66), 65);
     }
 
     #[test]
@@ -1242,6 +1719,50 @@ mod testes {
             })
             .unwrap();
         assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn registrar_versiculo_segunda_chamada_consecutiva() {
+        let s = servico();
+        s.registrar_versiculo(1).unwrap();
+        let (id, acessado_em): (i64, String) = s
+            .conn
+            .query_row(
+                "SELECT id, acessado_em FROM historico_versiculos WHERE versiculo_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let alteracoes = s.conn.total_changes();
+
+        // Segunda chamada seguida (o duplo registro do App): nem INSERT,
+        // nem UPDATE de `acessado_em`.
+        s.registrar_versiculo(1).unwrap();
+        assert_eq!(s.conn.total_changes(), alteracoes);
+        let (id_depois, acessado_depois): (i64, String) = s
+            .conn
+            .query_row(
+                "SELECT id, acessado_em FROM historico_versiculos WHERE versiculo_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(id_depois, id);
+        assert_eq!(acessado_depois, acessado_em);
+        let total: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM historico_versiculos", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 1);
+
+        // Um acesso a outro versículo libera a proteção; reacessar o primeiro
+        // volta a movê-lo para o topo (comportamento antigo preservado).
+        s.registrar_versiculo(2).unwrap();
+        s.registrar_versiculo(1).unwrap();
+        assert_eq!(s.historico_versiculos().unwrap()[0].versiculo_id, 1);
+        assert_eq!(s.historico_versiculos().unwrap().len(), 2);
     }
 
     #[test]
@@ -1321,15 +1842,221 @@ mod testes {
     }
 
     #[test]
+    fn busca_por_referencia_capitulo() {
+        let s = servico();
+        for termo in [
+            "Gn 1",
+            "Gênesis capítulo 1",
+            "Genesis cap 1",
+            "gn caps. 1",
+            "  GÊNESIS  1  ",
+        ] {
+            let r = s.buscar_por_referencia(termo).unwrap();
+            assert_eq!(r.len(), 10, "termo: {termo}");
+            assert!(r.iter().all(|v| v.abreviacao == "Gn"), "termo: {termo}");
+            assert!(r.iter().all(|v| v.capitulo == 1), "termo: {termo}");
+            assert_eq!(r[0].versiculo_numero, 1, "termo: {termo}");
+            assert_eq!(r[9].versiculo_numero, 10, "termo: {termo}");
+        }
+
+        // Desempato Jo/João continua valendo sem versículo.
+        let jo = s.buscar_por_referencia("Jo 1").unwrap();
+        assert!(!jo.is_empty());
+        assert!(jo.iter().all(|v| v.abreviacao == "Jo"));
+
+        // Capítulo sem versículo e com versículo coexistem.
+        let joao = s.buscar_por_referencia("Jo 3:16").unwrap();
+        assert_eq!(joao.len(), 1);
+    }
+
+    #[test]
     fn busca_por_referencia_invalida() {
         let s = servico();
         for termo in [
-            "", "xyz 1:1", "Gn 5", "Gn 999:1", "Gn 1:999", "cap. 5", "v. 2", "123",
+            "", "xyz 1:1", "Gn 0", "Gn 999", "Gn 999:1", "Gn 1:999", "cap. 5", "v. 2", "123",
         ] {
             assert!(
                 s.buscar_por_referencia(termo).unwrap().is_empty(),
                 "termo: {termo}"
             );
         }
+    }
+
+    fn caminho_temp(nome: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = SEQUENCIA.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "biblia-sagrada-{}-{nanos}-{id}-{nome}",
+            std::process::id()
+        ))
+    }
+
+    fn remover_temp(caminho: &std::path::Path) {
+        for sufixo in ["", "-wal", "-shm"] {
+            let mut nome = caminho.as_os_str().to_os_string();
+            nome.push(sufixo);
+            let _ = std::fs::remove_file(std::path::PathBuf::from(nome));
+        }
+    }
+
+    #[test]
+    fn importar_exportar_round_trip() {
+        let origem = servico();
+        origem.toggle_favorito(1).unwrap();
+        origem.toggle_favorito(500).unwrap();
+        origem
+            .salvar_anotacao(3, "Estudo", "Anotação de teste")
+            .unwrap();
+        origem.set_configuracao("tema", "escuro").unwrap();
+        origem.set_configuracao("tamanho_fonte", "grande").unwrap();
+        origem.set_configuracao("mostrar_numeros", "false").unwrap();
+        origem.registrar_historico(1, 2).unwrap();
+        origem.registrar_historico(40, 3).unwrap();
+        origem.registrar_versiculo(7).unwrap();
+
+        let caminho = caminho_temp("round-trip.json");
+        origem.exportar(&caminho).unwrap();
+        let conteudo = std::fs::read_to_string(&caminho).unwrap();
+        let json: Value = serde_json::from_str(&conteudo).unwrap();
+        assert_eq!(json["schema_versao"], 1);
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["favoritos"].as_array().unwrap().len(), 2);
+        assert_eq!(json["anotacoes"].as_array().unwrap().len(), 1);
+        assert_eq!(json["historico"].as_array().unwrap().len(), 2);
+        assert_eq!(json["historico_versiculos"].as_array().unwrap().len(), 1);
+
+        let destino = servico();
+        destino.importar(&caminho).unwrap();
+
+        let favoritos = destino.favoritos().unwrap();
+        assert_eq!(favoritos.len(), 2);
+        assert!(favoritos.iter().any(|f| f.versiculo_id == 1));
+        assert!(favoritos.iter().any(|f| f.versiculo_id == 500));
+        assert_eq!(destino.anotacoes().unwrap()[0].titulo, "Estudo");
+        assert_eq!(
+            destino.anotacoes().unwrap()[0].conteudo,
+            "Anotação de teste"
+        );
+        let cfg = destino.configuracoes().unwrap();
+        assert_eq!(cfg.tema, Tema::Escuro);
+        assert_eq!(cfg.tamanho_fonte, TamanhoFonte::Grande);
+        assert!(!cfg.mostrar_numeros);
+        assert_eq!(destino.historico().unwrap().len(), 2);
+        let versiculos = destino.historico_versiculos().unwrap();
+        assert_eq!(versiculos.len(), 1);
+        assert_eq!(versiculos[0].versiculo_id, 7);
+        // O texto bíblico não é tocado pela importação.
+        assert_eq!(destino.estatisticas().unwrap().total_versiculos, 31_102);
+
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn importar_valida_versao_e_reverte_erro() {
+        let s = servico();
+        let caminho = caminho_temp("invalido.json");
+
+        std::fs::write(&caminho, r#"{"schema_versao": 2, "favoritos": []}"#).unwrap();
+        let erro = s.importar(&caminho).unwrap_err().to_string();
+        assert!(erro.contains("versão"), "{erro}");
+
+        std::fs::write(
+            &caminho,
+            r#"{"schema_versao": 1, "favoritos": [
+                {"id": 1, "versiculo_id": 1},
+                {"id": 2, "versiculo_id": 999999}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(s.importar(&caminho).is_err());
+        assert!(s.favoritos().unwrap().is_empty(), "rollback não funcionou");
+
+        // Export antigo, sem chave de versão, é lido como versão 1.
+        std::fs::write(
+            &caminho,
+            r#"{"favoritos": [{"id": 1, "versiculo_id": 1}],
+                "anotacoes": [], "configuracoes": {"tema": "escuro"}}"#,
+        )
+        .unwrap();
+        s.importar(&caminho).unwrap();
+        assert_eq!(s.favoritos().unwrap().len(), 1);
+        assert_eq!(s.configuracoes().unwrap().tema, Tema::Escuro);
+
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn importacao_inicial_em_lote_com_wal() {
+        let caminho = caminho_temp("biblia.db");
+        let s = SqliteBibliaService::open_path(&caminho).unwrap();
+        assert_eq!(s.estatisticas().unwrap().total_versiculos, 31_102);
+
+        // FTS populado uma única vez após o commit, com triggers restabelecidos.
+        assert!(!s.buscar("Deus", None, None, false).unwrap().is_empty());
+        let triggers: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' \
+                 AND name LIKE 'versiculos_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if s.fts {
+            assert_eq!(triggers, 3);
+        }
+
+        // WAL truncado no fim e durabilidade inalterada.
+        let wal = std::path::PathBuf::from(format!("{}-wal", caminho.display()));
+        let tamanho_wal = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert!(tamanho_wal < 64 * 1024, "WAL ficou com {tamanho_wal} bytes");
+        let modo: String = s
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(modo, "wal");
+        let sincrono: i64 = s
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sincrono, 1); // NORMAL
+
+        drop(s);
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn exportacao_txt_e_pdf() {
+        let s = servico();
+        let dir = std::env::temp_dir().join(format!(
+            "biblia-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let txt = dir.join("favoritos.txt");
+        let pdf = dir.join("favoritos.pdf");
+        s.exportar_txt(&txt).unwrap();
+        s.exportar_pdf(&pdf).unwrap();
+
+        let conteudo_txt = std::fs::read_to_string(&txt).unwrap();
+        assert!(conteudo_txt.contains("Bíblia Sagrada"));
+        let conteudo_pdf = std::fs::read(&pdf).unwrap();
+        assert!(conteudo_pdf.starts_with(b"%PDF-1.4"));
+        assert!(conteudo_pdf.ends_with(b"%%EOF\n"));
+
+        // Em banco em memória o backup pode usar o arquivo do perfil local;
+        // o importante é não falhar.
+        let _ = s.fazer_backup_automatico().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

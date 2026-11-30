@@ -1,7 +1,10 @@
 # Toolchain Rust — app desktop (eframe/egui + rusqlite)
 
 Ambiente preparado em **Ubuntu 24.04.5 LTS (noble)**, usuário `root`, worktree
-`/root/.local/share/opencode/worktree/81988c/rust-migration`.
+atual `/root/.local/share/opencode/worktree/81988c/desktop-icon` (branch
+`rust/all-issues`). Os caminhos `rust-migration`/`rust-polish` citados em seções
+históricas abaixo são os worktrees originais da preparação; use o caminho atual
+para os comandos da release `1.3.0`.
 
 ## Versões instaladas
 
@@ -63,22 +66,41 @@ wgpu funciona em headless.
 
 ## Build / run / test
 
-O `Cargo.toml` do projeto já existe (binário `biblia-sagrada`):
+O `Cargo.toml` do projeto já existe (binário `biblia-sagrada`, versão `1.3.0`):
 
 ```bash
 source /etc/profile.d/rust.sh
-cd /root/.local/share/opencode/worktree/81988c/rust-migration
+cd /root/.local/share/opencode/worktree/81988c/desktop-icon
 
 cargo build                       # debug
-cargo build --release             # release
+cargo build --release             # release (opt-level = "s", LTO, strip)
 cargo run --bin biblia-sagrada    # debug (precisa de DISPLAY ou xvfb-run)
 cargo run --release --bin biblia-sagrada
 cargo test                        # testes unitários/de integração
+cargo test --locked               # forma usada pelo CI
 cargo test --release
-cargo fmt --check                 # checar formatação
+cargo fmt --all -- --check        # checar formatação (forma usada pelo CI)
 cargo fmt                         # formatar
 cargo clippy --all-targets -- -D warnings
+cargo deb                         # requer cargo-deb 3.8.0
+cargo rpm build                   # requer cargo-rpm 0.8.0 + rpmbuild
 ```
+
+Os mesmos comandos de validação rodam automaticamente no CI
+(`.github/workflows/ci.yml`, issue #28). O perfil release foi ajustado na issue
+#35 (`opt-level = "s"`, mantendo `lto`, `strip` e `codegen-units = 1`) e os
+lints do crate foram explicitados na issue #36 (`unsafe_code = "forbid"` e
+`clippy::all = "warn"`). `panic = "abort"` foi avaliado e não adotado para
+preservar mensagens de erro e unwinding nos testes. A medição comparativa de
+tamanho/tempo do binário (critério da issue #35) fica pendente do build final
+feito pelo coordenador: meça `target/release/biblia-sagrada` e o tempo de
+`cargo build --release` antes/depois da troca de `opt-level`.
+
+Linha de base disponível (assets publicados da release `1.2.1`, via
+`gh release view 1.2.1 --json assets`): `.deb` 5.799.524 bytes, `.rpm` binário
+7.693.492 bytes e `.src.rpm` 7.714.944 bytes. O tamanho do binário descomprimido
+(~17 MB, conforme a issue #35) e o tempo de build ainda precisam ser medidos no
+build final da `1.3.0`.
 
 ## Rodar sob Xvfb e capturar screenshot
 

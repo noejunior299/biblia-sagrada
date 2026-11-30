@@ -10,7 +10,7 @@ thread_local! {
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
-    let p = crate::theme::palette(app.tema);
+    let p = crate::theme::palette(app.tema_efetivo());
 
     ui.add_space(24.0);
     ui.label(
@@ -127,7 +127,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .strong()
                     .color(p.gold),
             );
-            ui.label(egui::RichText::new(quando).size(11.0).color(p.ink_soft));
+            ui.label(egui::RichText::new(quando).size(12.0).color(p.ink_soft));
         });
         ui.label(
             egui::RichText::new(format!("“{}”", trecho))

@@ -5,7 +5,7 @@ use crate::data::models::Livro;
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
-    let p = theme::palette(app.tema);
+    let p = theme::palette(app.tema_efetivo());
 
     let livro = app.livros.get(app.livro_idx);
     let nome = livro
@@ -18,12 +18,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let pode_voltar = anterior.is_some();
     let pode_avancar = seguinte.is_some();
 
-    // Barra de referência única.
+    // Barra de referência única. Rótulos textuais: os glifos de seta não são
+    // cobertos pela fonte embutida e apareceriam como "?" em alguns sistemas.
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(pode_voltar, egui::Button::new("‹"))
-            .clicked()
-        {
+        let botao_voltar = egui::Button::new(egui::RichText::new("Anterior").size(12.0))
+            .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
+        if ui.add_enabled(pode_voltar, botao_voltar).clicked() {
             if let Some((id, _, cap)) = anterior.clone() {
                 app.ir_para(id, cap, None);
             }
@@ -41,10 +41,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .size(12.0)
                 .color(p.ink_soft),
         );
-        if ui
-            .add_enabled(pode_avancar, egui::Button::new("›"))
-            .clicked()
-        {
+        let botao_avancar = egui::Button::new(egui::RichText::new("Próximo").size(12.0))
+            .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
+        if ui.add_enabled(pode_avancar, botao_avancar).clicked() {
             if let Some((id, _, cap)) = seguinte.clone() {
                 app.ir_para(id, cap, None);
             }
@@ -118,53 +117,51 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     .color(p.ink),
                             );
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                let cor_favorito = if favorito { p.wine } else { p.ink_soft };
-                                let rotulo_favorito = if favorito {
-                                    "Remover favorito"
-                                } else {
-                                    "Favoritar"
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(rotulo_favorito)
-                                                .size(11.0)
-                                                .color(cor_favorito),
+
+                            // No modo foco as ações se recolhem junto com a
+                            // sidebar: sobra apenas o texto e a navegação.
+                            if !app.modo_foco {
+                                ui.horizontal(|ui| {
+                                    let (rotulo, dica, cor) = if favorito {
+                                        (
+                                            "Remover favorito",
+                                            "Remover este versículo dos favoritos",
+                                            p.wine,
                                         )
-                                        .frame(false),
+                                    } else {
+                                        (
+                                            "Favoritar",
+                                            "Guardar este versículo entre os favoritos",
+                                            p.ink_soft,
+                                        )
+                                    };
+                                    if theme::botao_acao(ui, rotulo, dica, cor, &p).clicked() {
+                                        app.toggle_favorito(v.id);
+                                    }
+                                    if theme::botao_acao(
+                                        ui,
+                                        "Copiar",
+                                        "Copiar o texto deste versículo",
+                                        p.ink_soft,
+                                        &p,
                                     )
                                     .clicked()
-                                {
-                                    app.toggle_favorito(v.id);
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Copiar")
-                                                .size(11.0)
-                                                .color(p.ink_soft),
-                                        )
-                                        .frame(false),
+                                    {
+                                        app.copiar(v.id);
+                                    }
+                                    if theme::botao_acao(
+                                        ui,
+                                        "Anotar",
+                                        "Escrever uma anotação sobre este versículo",
+                                        p.ink_soft,
+                                        &p,
                                     )
                                     .clicked()
-                                {
-                                    app.copiar(v.id);
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Anotar")
-                                                .size(11.0)
-                                                .color(p.ink_soft),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    app.editar_anotacao(v.id, None);
-                                }
-                            });
+                                    {
+                                        app.editar_anotacao(v.id, None);
+                                    }
+                                });
+                            }
                         });
                     });
                     ui.add_space(14.0);
@@ -223,19 +220,25 @@ fn navegacao_inferior(
     let tem_seguinte = seguinte.is_some();
     let rotulo_anterior = anterior
         .as_ref()
-        .map(|(_, a, c)| format!("‹ {} {}", a, c))
-        .unwrap_or_else(|| "‹ Início".to_string());
+        .map(|(_, a, c)| format!("Anterior: {} {}", a, c))
+        .unwrap_or_else(|| "Início".to_string());
     let rotulo_seguinte = seguinte
         .as_ref()
-        .map(|(_, a, c)| format!("{} {} ›", a, c))
-        .unwrap_or_else(|| "Fim ›".to_string());
+        .map(|(_, a, c)| format!("Próximo: {} {}", a, c))
+        .unwrap_or_else(|| "Fim".to_string());
 
+    let alvo = egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO);
     ui.columns(2, |colunas| {
         let (esquerda, direita) = colunas.split_at_mut(1);
         if esquerda[0]
             .add_enabled(
                 tem_anterior,
-                egui::Button::new(egui::RichText::new(rotulo_anterior).color(p.ink_soft)),
+                egui::Button::new(
+                    egui::RichText::new(rotulo_anterior)
+                        .size(12.0)
+                        .color(p.ink_soft),
+                )
+                .min_size(alvo),
             )
             .clicked()
         {
@@ -247,7 +250,12 @@ fn navegacao_inferior(
             if ui
                 .add_enabled(
                     tem_seguinte,
-                    egui::Button::new(egui::RichText::new(rotulo_seguinte).color(p.ink_soft)),
+                    egui::Button::new(
+                        egui::RichText::new(rotulo_seguinte)
+                            .size(12.0)
+                            .color(p.ink_soft),
+                    )
+                    .min_size(alvo),
                 )
                 .clicked()
             {
