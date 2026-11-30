@@ -139,6 +139,13 @@ impl BibliaApp {
 
         // Modo de demonstração para capturas de tela: dados de exemplo e tela inicial escolhida.
         if std::env::var_os("BIBLIA_DEMO").is_some() {
+            if let Ok(tema) = std::env::var("BIBLIA_DEMO_TEMA") {
+                match tema.trim().to_ascii_lowercase().as_str() {
+                    "claro" | "light" => app.set_tema(Tema::Claro),
+                    "escuro" | "dark" => app.set_tema(Tema::Escuro),
+                    _ => {}
+                }
+            }
             app.semear_demo();
             if let Ok(pagina) = std::env::var("BIBLIA_DEMO_PAGE") {
                 if let Some(p) = Pagina::from_env(&pagina) {
@@ -146,7 +153,8 @@ impl BibliaApp {
                 }
             }
             if app.pagina == Pagina::Busca {
-                app.busca_termo = "Deus".to_owned();
+                app.busca_termo =
+                    std::env::var("BIBLIA_DEMO_TERM").unwrap_or_else(|_| "Deus".to_owned());
                 app.executar_busca();
             }
         }
@@ -166,6 +174,14 @@ impl BibliaApp {
                         "Reflexão",
                         "A palavra de Deus é lâmpada para os meus pés e luz para o meu caminho.",
                     );
+                }
+            }
+        }
+        // Deixe o histórico de versículos visível nas capturas de tela.
+        if self.db.historico_versiculos().map(|v| v.len()).unwrap_or(0) == 0 {
+            if let Ok(resultados) = self.db.buscar("Deus", None, None, false) {
+                for r in resultados.iter().take(3) {
+                    let _ = self.db.registrar_versiculo(r.versiculo_id);
                 }
             }
         }
@@ -234,6 +250,11 @@ impl BibliaApp {
         self.versiculo_sel = versiculo;
         self.seletor_livros = false;
         self.carregar_capitulo();
+        if let Some(numero) = versiculo {
+            if let Some(v) = self.versiculos.iter().find(|v| v.numero == numero) {
+                let _ = self.db.registrar_versiculo(v.id);
+            }
+        }
         self.navegar(Pagina::Biblia);
     }
 
@@ -242,7 +263,15 @@ impl BibliaApp {
             Ok(Some((v, _livro_nome))) => {
                 let cap = v.capitulo;
                 let num = v.numero;
+                let _ = self.db.registrar_versiculo(versiculo_id);
                 self.ir_para(v.livro_id, cap, Some(num));
+                let abreviacao = self
+                    .livros
+                    .get(self.livro_idx)
+                    .map(|l| l.abreviacao.clone())
+                    .unwrap_or_default();
+                let referencia = util::referencia(&abreviacao, cap, num);
+                self.set_status(format!("Versículo {} aberto", referencia));
             }
             _ => self.set_status("Não foi possível abrir este versículo."),
         }
@@ -364,6 +393,15 @@ impl BibliaApp {
             self.busca_resultados.clear();
             self.busca_executada = false;
             return;
+        }
+        // Uma referência como "Gênesis 5,2" tem prioridade sobre a busca por texto.
+        if let Ok(referencias) = self.db.buscar_por_referencia(&termo) {
+            if !referencias.is_empty() {
+                self.busca_resultados = referencias;
+                self.busca_executada = true;
+                self.set_status("Referência encontrada");
+                return;
+            }
         }
         match self.db.buscar(
             &termo,

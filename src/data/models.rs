@@ -84,6 +84,19 @@ pub struct Historico {
     pub abreviacao: String,
 }
 
+/// Um versículo específico acessado diretamente (busca por referência).
+#[derive(Debug, Clone)]
+pub struct HistoricoVersiculo {
+    pub id: i64,
+    pub versiculo_id: i64,
+    pub acessado_em: String,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub numero: i32,
+    pub texto: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResultadoBusca {
     pub versiculo_id: i64,

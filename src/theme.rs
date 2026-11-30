@@ -110,31 +110,65 @@ pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: Fa
     };
 
     visuals.panel_fill = p.paper;
-    visuals.window_fill = p.surface;
     visuals.override_text_color = Some(p.ink);
     visuals.hyperlink_color = p.gold;
     visuals.faint_bg_color = p.gold_wash;
+    visuals.extreme_bg_color = p.surface; // fundo de TextEdit, nunca branco/azul
     visuals.code_bg_color = p.gold_wash;
     visuals.selection.bg_fill = p.gold_wash;
     visuals.selection.stroke = Stroke::new(1.0_f32, p.gold);
+    visuals.warn_fg_color = p.gold;
+    visuals.error_fg_color = p.wine;
     visuals.striped = false;
+
+    // Menus e popups (ComboBox) usam `window_fill`/`window_stroke` e
+    // `menu_corner_radius`/`popup_shadow` do egui. Mantê-los na paleta evita
+    // o popup branco no tema claro e o azul/noite no tema escuro.
+    visuals.window_fill = p.surface;
+    visuals.window_stroke = Stroke::new(1.0_f32, p.rule);
+    visuals.window_corner_radius = egui::CornerRadius::ZERO;
+    visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+    let sombra = egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0x1C, 0x19, 0x17, 20),
+    };
+    visuals.popup_shadow = sombra;
+    visuals.window_shadow = sombra;
 
     let widget = &mut visuals.widgets;
     widget.noninteractive.bg_fill = p.paper;
+    widget.noninteractive.weak_bg_fill = p.paper;
     widget.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.rule);
     widget.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.ink_soft);
+    widget.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+
     widget.inactive.bg_fill = p.surface;
+    widget.inactive.weak_bg_fill = p.surface; // o botão do ComboBox usa `weak_bg_fill`
     widget.inactive.bg_stroke = Stroke::new(1.0_f32, p.rule);
     widget.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.inactive.corner_radius = egui::CornerRadius::same(4);
+
     widget.hovered.bg_fill = p.gold_wash;
+    widget.hovered.weak_bg_fill = p.gold_wash;
     widget.hovered.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.hovered.corner_radius = egui::CornerRadius::same(4);
+
     widget.active.bg_fill = p.gold_wash;
+    widget.active.weak_bg_fill = p.gold_wash;
     widget.active.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.active.corner_radius = egui::CornerRadius::same(4);
+
+    // Estado do botão do ComboBox enquanto o menu está aberto: filete dourado
+    // e fundo de superfície, coerente com o popup que ele abre.
     widget.open.bg_fill = p.surface;
-    widget.open.bg_stroke = Stroke::new(1.0_f32, p.rule);
-    widget.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.open.weak_bg_fill = p.surface;
+    widget.open.bg_stroke = Stroke::new(1.0_f32, p.gold);
+    widget.open.fg_stroke = Stroke::new(1.0_f32, p.gold);
+    widget.open.corner_radius = egui::CornerRadius::same(4);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;

@@ -1,0 +1,52 @@
+# API de histórico de versículos e busca por referência
+
+Implementada em `src/data/service.rs` (`SqliteBibliaService`) e `src/data/models.rs`.
+
+## Modelo
+
+```rust
+pub struct HistoricoVersiculo {
+    pub id: i64,
+    pub versiculo_id: i64,
+    pub acessado_em: String,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub numero: i32,
+    pub texto: String,
+}
+```
+
+## Métodos novos
+
+```rust
+pub fn registrar_versiculo(&self, versiculo_id: i64) -> Result<()>;
+pub fn historico_versiculos(&self) -> Result<Vec<HistoricoVersiculo>>;
+pub fn buscar_por_referencia(&self, termo: &str) -> Result<Vec<ResultadoBusca>>;
+```
+
+- `registrar_versiculo`: dedupe por `versiculo_id` (apaga a linha antiga antes de inserir) e poda para 50 linhas (`acessado_em DESC, id DESC`). Transação única.
+- `historico_versiculos`: 20 acessos mais recentes, com join em `versiculos` e `livros`.
+- `buscar_por_referencia`: até 10 resultados, ordem canônica (`l.ordem, v.capitulo, v.numero`). Não exige FTS5 e não lança erro para termo inválido — devolve `Vec::new()`.
+
+## Formatos aceitos pelo parser
+
+Case-insensitive, sem acento, com ou sem pontuação e espaços extras. Exemplos:
+
+- `Gn 5,2`, `Gn 5:2`, `Gn 5 2`, `gn 5, versículo 2`
+- `Gênesis 5,2`, `Genesis 5:2`, `Gênesis capítulo 5 versículo 2`, `Gênesis 5 vers 2`, `Gênesis cap. 5 v. 2`
+- `Sl 23:1`, `Jo 3:16`, `Mateus 15,3`, `Apocalipse 1:1`
+
+Palavras ignoradas: `capítulo`, `cap`, `caps`, `versículo`, `vers`, `ver`, `v`, `versos`, `verso`.
+
+Resolução do livro: abreviação exata (maior prioridade) → nome completo do KJA → aliases (`genesis`, `genese`, `exodo`, `salmos`, `provverbios`/`proverbios`, `mateus`, `joao`, `apocalipse`, entre outros). Exige capítulo e versículo válidos **e** existentes no banco; caso contrário, lista vazia.
+
+## Integração sugerida no app
+
+- `abrir_versiculo(versiculo_id)` → chamar `db.registrar_versiculo(versiculo_id)`.
+- `executar_busca()` → tentar `db.buscar_por_referencia(&termo)`; se não estiver vazio, usar esses resultados; senão cair para `db.buscar(...)` normal.
+- Página de histórico → `db.historico_versiculos()` (campos prontos para exibição).
+
+## Schema/migração
+
+`CREATE TABLE IF NOT EXISTS historico_versiculos` e o índice `idx_historico_versiculos_versiculo` foram adicionados ao `SCHEMA_SQL`. Bancos existentes ganham a tabela sem perda de dados; `PRAGMA user_version` permanece em 1 (compatibilidade com os testes atuais).

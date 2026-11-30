@@ -24,10 +24,10 @@ Não há Node.js, Electron, navegador embutido, IPC nem serviços externos. As d
 ## Funcionalidades
 
 - **Leitura** — 66 livros, capítulos e versículos; coluna de leitura em serif com numeração dourada opcional; temas claro, escuro e sistema; tamanho e família de fonte configuráveis.
-- **Busca** — palavras e frases com FTS5, filtros por livro/testamento, busca exata, destaque dos termos, resposta com debounce de 500 ms (`Ctrl+K`).
+- **Busca** — palavras e frases com FTS5, filtros por livro/testamento, busca exata, destaque dos termos, resposta com debounce de 500 ms (`Ctrl+K`). Também aceita referências como `Gênesis 5,2`, `Gn 5:2` ou `Gênesis capítulo 5 versículo 2`.
 - **Favoritos** — marcar versículos durante a leitura ou busca, filtrar, ordenar, copiar e remover (`Ctrl+D`).
 - **Anotações** — criar, editar e remover reflexões vinculadas a versículos; busca e ordenação locais.
-- **Início** — versículo do dia, retomada da leitura, histórico e atalhos para favoritos e anotações.
+- **Início** — versículo do dia, retomada da leitura, histórico de capítulos e de **versículos visitados diretamente** (por referência, busca, favoritos ou anotações), com acesso rápido a cada um.
 - **Configurações** — aparência, tipografia e dados aplicados imediatamente, sem botão "Salvar".
 - **Atalhos** — `Ctrl+K` busca · `Ctrl+B` Bíblia · `Ctrl+D` favoritos · `Ctrl+Home` início · `←/→` capítulo · `Esc` fecha janelas.
 
@@ -41,6 +41,8 @@ Não há Node.js, Electron, navegador embutido, IPC nem serviços externos. As d
 | Favoritos | [`docs/screenshots/favoritos.png`](./docs/screenshots/favoritos.png) |
 | Anotações | [`docs/screenshots/anotacoes.png`](./docs/screenshots/anotacoes.png) |
 | Configurações | [`docs/screenshots/configuracoes.png`](./docs/screenshots/configuracoes.png) |
+| Busca por referência | [`docs/screenshots/referencia.png`](./docs/screenshots/referencia.png) |
+| Tema escuro | [`docs/screenshots/busca-escuro.png`](./docs/screenshots/busca-escuro.png) |
 
 ## Pré-requisitos
 
@@ -73,8 +75,10 @@ O banco é criado em `~/.local/share/biblia-sagrada/biblia.db` (ou equivalente n
 ```bash
 cargo install cargo-deb cargo-rpm
 cargo deb          # gera .deb em target/debian/
-cargo rpm build    # gera .rpm em target/rpm/
+cargo rpm build    # gera .rpm em target/release/rpmbuild/RPMS/x86_64/
 ```
+
+O passo a passo completo, incluindo a versão da release e os comandos de publicação, está em [`docs/release.md`](./docs/release.md).
 
 ### Capturas de tela
 
@@ -87,7 +91,7 @@ As variáveis `BIBLIA_DEMO=1` e `BIBLIA_DEMO_PAGE=inicio|biblia|busca|favoritos|
 
 ## Design
 
-A identidade visual foi redesenhada a partir do ícone do aplicativo: velino `#F5F2EA`, couro `#191310` e dourado `#8A6A2F` / `#D4AF6A`, com o texto bíblico como único gesto expressivo. O diagnóstico, os tokens e a auto-crítica estão em [`docs/design-brief.md`](./docs/design-brief.md). O skill [`frontend-design`](./.opencode/skill/frontend-design/SKILL.md) (Apache-2.0, origem: `anthropics/skills`) foi instalado no projeto.
+A identidade visual foi redesenhada a partir do ícone do aplicativo: velino `#F5F2EA`, couro `#191310` e dourado `#8A6A2F` / `#D4AF6A`, com o texto bíblico como único gesto expressivo. O ícone foi redesenhado como livro aberto com cruz dourada (`assets/icon.svg`, rasterizado para todos os tamanhos). O diagnóstico, os tokens e a auto-crítica estão em [`docs/design-brief.md`](./docs/design-brief.md). O skill `frontend-design` (Apache-2.0, origem: `anthropics/skills`) permanece instalado globalmente, mas não é versionado neste repositório.
 
 ## Estrutura
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Captura as seis telas do aplicativo em execução, sob um servidor X virtual.
+# Captura as telas do aplicativo em execução, sob um servidor X virtual.
 # Uso: scripts/capture-screenshots.sh [binario] [diretorio-de-saida]
 set -euo pipefail
 
@@ -21,16 +21,28 @@ XVFB_PID=$!
 trap 'kill "$XVFB_PID" 2>/dev/null || true' EXIT
 sleep 1
 
-for page in inicio biblia busca favoritos anotacoes configuracoes; do
-  echo "Capturando: $page"
-  BIBLIA_DEMO=1 BIBLIA_DEMO_PAGE="$page" "$BIN" >"/tmp/opencode/app-$page.log" 2>&1 &
-  APP_PID=$!
+capture() {
+  local pagina="$1" arquivo="$2" termo="${3:-Deus}" tema="${4:-claro}"
+  echo "Capturando: $arquivo ($pagina, $tema)"
+  BIBLIA_DEMO=1 BIBLIA_DEMO_PAGE="$pagina" BIBLIA_DEMO_TERM="$termo" \
+    BIBLIA_DEMO_TEMA="$tema" \
+    "$BIN" >"/tmp/opencode/app-$arquivo.log" 2>&1 &
+  local app_pid=$!
   sleep 4
-  import -display "$DISPLAY" -window root "$OUT/$page.png"
+  import -display "$DISPLAY" -window root "$OUT/$arquivo.png"
   # A janela do app tem 1280x820; remova o fundo preto do Xvfb.
-  convert "$OUT/$page.png" -crop 1280x820+0+0 +repage "$OUT/$page.png"
-  kill "$APP_PID" 2>/dev/null || true
-  wait "$APP_PID" 2>/dev/null || true
+  convert "$OUT/$arquivo.png" -crop 1280x820+0+0 +repage "$OUT/$arquivo.png"
+  kill "$app_pid" 2>/dev/null || true
+  wait "$app_pid" 2>/dev/null || true
+}
+
+for pagina in inicio biblia busca favoritos anotacoes configuracoes; do
+  capture "$pagina" "$pagina"
 done
+
+# Busca por referência direta (Gênesis 5, versículo 2).
+capture busca referencia "Gênesis 5,2"
+# Tema escuro, para conferir as cores dos selects e campos.
+capture busca busca-escuro "Deus" "escuro"
 
 echo "Screenshots salvos em $OUT"
