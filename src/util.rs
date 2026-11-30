@@ -69,7 +69,7 @@ fn sem_acento(c: char) -> char {
     }
 }
 
-fn normalizar(s: &str) -> String {
+pub fn normalizar(s: &str) -> String {
     s.chars().map(sem_acento).collect()
 }
 

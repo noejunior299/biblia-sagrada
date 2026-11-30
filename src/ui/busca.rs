@@ -25,13 +25,20 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let campo = ui.add_sized(
         [ui.available_width(), 44.0],
         egui::TextEdit::singleline(&mut app.busca_termo)
-            .hint_text("Palavras ou frases para buscar")
+            .hint_text(egui::RichText::new("Palavras ou frases para buscar").color(p.ink_soft))
+            .background_color(p.surface)
             .font(fonte_campo),
     );
     if campo.changed() {
         agendar(app);
     }
 
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("Você também pode buscar uma referência, como Gênesis 5,2.")
+            .size(12.0)
+            .color(p.ink_soft),
+    );
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         let livros: Vec<(i64, String)> =
@@ -45,19 +52,32 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .and_then(|id| livros.iter().find(|(i, _)| *i == id))
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| "Todos os livros".to_string());
+        // O texto dos itens é explícito: o `override_text_color` global não
+        // deve decidir a cor dos nomes de livros dentro do popup.
         egui::ComboBox::from_id_salt("busca-livro")
-            .selected_text(selecionado)
+            .selected_text(egui::RichText::new(selecionado.as_str()).color(p.ink))
             .width(180.0)
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(livro.is_none(), "Todos os livros")
-                    .clicked()
-                {
+                let todos = livro.is_none();
+                let rotulo = if todos {
+                    egui::RichText::new("Todos os livros")
+                        .color(p.gold)
+                        .strong()
+                } else {
+                    egui::RichText::new("Todos os livros").color(p.ink)
+                };
+                if ui.selectable_label(todos, rotulo).clicked() {
                     livro = None;
                     mudou = true;
                 }
                 for (id, nome) in &livros {
-                    if ui.selectable_label(livro == Some(*id), nome).clicked() {
+                    let ativo = livro == Some(*id);
+                    let rotulo = if ativo {
+                        egui::RichText::new(nome.as_str()).color(p.gold).strong()
+                    } else {
+                        egui::RichText::new(nome.as_str()).color(p.ink)
+                    };
+                    if ui.selectable_label(ativo, rotulo).clicked() {
                         livro = Some(*id);
                         mudou = true;
                     }
@@ -70,36 +90,38 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             None => "Qualquer testamento",
         };
         egui::ComboBox::from_id_salt("busca-testamento")
-            .selected_text(testamento_atual)
+            .selected_text(egui::RichText::new(testamento_atual).color(p.ink))
             .width(160.0)
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(testamento.is_none(), "Qualquer testamento")
-                    .clicked()
-                {
-                    testamento = None;
-                    mudou = true;
-                }
-                if ui
-                    .selectable_label(testamento == Some(Testamento::Antigo), "Antigo")
-                    .clicked()
-                {
-                    testamento = Some(Testamento::Antigo);
-                    mudou = true;
-                }
-                if ui
-                    .selectable_label(testamento == Some(Testamento::Novo), "Novo")
-                    .clicked()
-                {
-                    testamento = Some(Testamento::Novo);
-                    mudou = true;
+                let opcoes = [
+                    (None, "Qualquer testamento"),
+                    (Some(Testamento::Antigo), "Antigo"),
+                    (Some(Testamento::Novo), "Novo"),
+                ];
+                for (valor, nome) in opcoes {
+                    let ativo = testamento == valor;
+                    let rotulo = if ativo {
+                        egui::RichText::new(nome).color(p.gold).strong()
+                    } else {
+                        egui::RichText::new(nome).color(p.ink)
+                    };
+                    if ui.selectable_label(ativo, rotulo).clicked() {
+                        testamento = valor;
+                        mudou = true;
+                    }
                 }
             });
 
-        if ui.checkbox(&mut exata, "Busca exata").clicked() {
+        if ui
+            .checkbox(&mut exata, egui::RichText::new("Busca exata").color(p.ink))
+            .clicked()
+        {
             mudou = true;
         }
-        if ui.button("Limpar filtros").clicked() {
+        if ui
+            .button(egui::RichText::new("Limpar filtros").color(p.ink))
+            .clicked()
+        {
             livro = None;
             testamento = None;
             exata = false;

@@ -17,10 +17,11 @@ use chrono::{Datelike, Local};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::data::models::{
-    Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico, Livro,
-    Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
+    Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
+    HistoricoVersiculo, Livro, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
 };
 use crate::data::seed::{self, VersiculoSeed};
+use crate::util::normalizar;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS livros (
@@ -65,6 +66,12 @@ CREATE TABLE IF NOT EXISTS historico_leitura (
     capitulo INTEGER NOT NULL,
     acessado_em DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS historico_versiculos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    versiculo_id INTEGER NOT NULL,
+    acessado_em DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (versiculo_id) REFERENCES versiculos(id)
+);
 CREATE TABLE IF NOT EXISTS configuracoes (
     chave TEXT PRIMARY KEY,
     valor TEXT NOT NULL
@@ -73,6 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_versiculos_livro_capitulo ON versiculos(livro_id,
 CREATE INDEX IF NOT EXISTS idx_favoritos_versiculo ON favoritos(versiculo_id);
 CREATE INDEX IF NOT EXISTS idx_anotacoes_versiculo ON anotacoes(versiculo_id);
 CREATE INDEX IF NOT EXISTS idx_historico_livro ON historico_leitura(livro_id);
+CREATE INDEX IF NOT EXISTS idx_historico_versiculos_versiculo ON historico_versiculos(versiculo_id);
 "#;
 
 const FTS_SQL: &str = r#"
@@ -120,6 +128,53 @@ const CONFIG_PADRAO: &[(&str, &str)] = &[
     ("familia_fonte", "serif"),
     ("mostrar_numeros", "true"),
     ("versao_biblia", "King James em Português"),
+];
+
+/// Aliases aceitos pelo parser de referência. O alvo é sempre uma abreviação
+/// canônica do KJA (já normalizada: minúsculas sem acento).
+const ALIASES_REFERENCIA: &[(&str, &str)] = &[
+    ("genesis", "gn"),
+    ("genese", "gn"),
+    ("exodo", "ex"),
+    ("salmos", "sl"),
+    ("salmo", "sl"),
+    ("provverbios", "pv"), // grafia comum erroneamente duplicada
+    ("proverbios", "pv"),
+    ("mateus", "mt"),
+    ("joao", "jo"),
+    ("1 joao", "1jo"),
+    ("2 joao", "2jo"),
+    ("3 joao", "3jo"),
+    ("1 jo", "1jo"),
+    ("2 jo", "2jo"),
+    ("3 jo", "3jo"),
+    ("apocalipse", "ap"),
+    ("marcos", "mc"),
+    ("lucas", "lc"),
+    ("atos", "at"),
+    ("romanos", "rm"),
+    ("1 corintios", "1co"),
+    ("2 corintios", "2co"),
+    ("galatas", "gl"),
+    ("efesios", "ef"),
+    ("filipenses", "fp"),
+    ("colossenses", "cl"),
+    ("hebreus", "hb"),
+    ("tiago", "tg"),
+    ("judas", "jd"),
+];
+
+/// Palavras que indicam capítulo/versículo e não devem ser lidas como números.
+const PALAVRAS_REFERENCIA: &[&str] = &[
+    "capitulo",
+    "caps",
+    "cap",
+    "versiculo",
+    "vers",
+    "ver",
+    "v",
+    "versos",
+    "verso",
 ];
 
 /// Serviço de dados com uma conexão SQLite própria.
@@ -484,6 +539,139 @@ impl SqliteBibliaService {
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Registra o acesso direto a um versículo, mantendo no máximo 50 entradas.
+    /// Acessos repetidos ao mesmo versículo substituem o anterior (dedupe).
+    pub fn registrar_versiculo(&self, versiculo_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM historico_versiculos WHERE versiculo_id = ?1",
+            params![versiculo_id],
+        )?;
+        tx.execute(
+            "INSERT INTO historico_versiculos (versiculo_id) VALUES (?1)",
+            params![versiculo_id],
+        )?;
+        tx.execute(
+            "DELETE FROM historico_versiculos WHERE id NOT IN \
+             (SELECT id FROM historico_versiculos ORDER BY acessado_em DESC, id DESC LIMIT 50)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Os 20 versículos acessados diretamente mais recentes.
+    pub fn historico_versiculos(&self) -> Result<Vec<HistoricoVersiculo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT h.id, h.versiculo_id, h.acessado_em, l.nome, l.abreviacao, \
+             v.capitulo, v.numero, v.texto \
+             FROM historico_versiculos h \
+             JOIN versiculos v ON h.versiculo_id = v.id \
+             JOIN livros l ON v.livro_id = l.id \
+             ORDER BY h.acessado_em DESC, h.id DESC LIMIT 20",
+        )?;
+        let linhas = stmt.query_map([], |r| {
+            Ok(HistoricoVersiculo {
+                id: r.get(0)?,
+                versiculo_id: r.get(1)?,
+                acessado_em: r.get(2)?,
+                livro_nome: r.get(3)?,
+                abreviacao: r.get(4)?,
+                capitulo: r.get(5)?,
+                numero: r.get(6)?,
+                texto: r.get(7)?,
+            })
+        })?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Busca por referência (ex.: `Gn 5,2`, `Gênesis capítulo 5 versículo 2`).
+    /// Aceita até 10 resultados em ordem canônica; termo inválido => lista vazia.
+    pub fn buscar_por_referencia(&self, termo: &str) -> Result<Vec<ResultadoBusca>> {
+        let normalizado = normalizar(termo);
+        let tokens: Vec<String> = normalizado
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_string())
+            .collect();
+        // "Jo" (João) e "Jó" (Jó) colidem ao remover acentos. Guarde também
+        // a forma exata, sem normalização, para desempatar.
+        let tokens_exatos: Vec<String> = termo
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_lowercase())
+            .collect();
+        let mut exatas: HashMap<String, i64> = HashMap::new();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // chave normalizada -> (id do livro, prioridade: abreviação > nome > alias)
+        let mut chaves: HashMap<String, (i64, u8)> = HashMap::new();
+        for livro in self.livros()? {
+            exatas.insert(livro.abreviacao.to_lowercase(), livro.id);
+            exatas.insert(livro.nome.to_lowercase(), livro.id);
+            registrar_chave(&mut chaves, normalizar(&livro.abreviacao), livro.id, 3);
+            registrar_chave(&mut chaves, normalizar(&livro.nome), livro.id, 2);
+        }
+        for (alias, alvo) in ALIASES_REFERENCIA {
+            if let Some(&(id, _)) = chaves.get(*alvo) {
+                registrar_chave(&mut chaves, (*alias).to_string(), id, 1);
+            }
+        }
+
+        // Casa a sequência mais longa de tokens; em empate, a abreviação exata
+        // tem prioridade sobre nome completo/alias.
+        let mut livro: Option<(usize, i64, u8)> = None; // (fim exclusivo, id, prioridade)
+        'busca: for ini in 0..tokens.len() {
+            for fim in (ini + 1..=tokens.len()).rev() {
+                if fim <= tokens_exatos.len() {
+                    let exato = tokens_exatos[ini..fim].join(" ");
+                    if let Some(&id) = exatas.get(&exato) {
+                        livro = Some((fim, id, 4));
+                        break 'busca;
+                    }
+                }
+                let candidato = tokens[ini..fim].join(" ");
+                if let Some(&(id, prioridade)) = chaves.get(&candidato) {
+                    if livro.is_none_or(|(_, _, atual)| prioridade > atual) {
+                        livro = Some((fim, id, prioridade));
+                    }
+                    break 'busca;
+                }
+            }
+        }
+        let (fim, livro_id, _) = match livro {
+            Some(v) => v,
+            None => return Ok(Vec::new()),
+        };
+
+        let mut numeros: Vec<i32> = Vec::with_capacity(2);
+        for token in &tokens[fim..] {
+            if PALAVRAS_REFERENCIA.contains(&token.as_str()) {
+                continue;
+            }
+            if let Ok(n) = token.parse::<i32>() {
+                if numeros.len() < 2 {
+                    numeros.push(n);
+                }
+            }
+        }
+        if numeros.len() < 2 || numeros[0] <= 0 || numeros[1] <= 0 {
+            return Ok(Vec::new());
+        }
+        let (capitulo, numero) = (numeros[0], numeros[1]);
+
+        // Valores são i32/i64 obtidos do próprio banco/parser: seguros na SQL.
+        let sql = format!(
+            "SELECT {COLUNAS_BUSCA} FROM versiculos v \
+             JOIN livros l ON v.livro_id = l.id \
+             WHERE v.livro_id = {livro_id} AND v.capitulo = {capitulo} AND v.numero = {numero} \
+             ORDER BY l.ordem, v.capitulo, v.numero LIMIT 10"
+        );
+        self.executar_busca(&sql, None)
+    }
+
     /// Versículo determinístico do dia: `diaDoAno % total`, um único algoritmo.
     pub fn versiculo_dia(&self) -> Result<Option<(Versiculo, String)>> {
         let total: i64 = self
@@ -636,6 +824,21 @@ impl SqliteBibliaService {
 
 // ---------------------------------------------------------------------------
 // Auxiliares
+
+/// Insere uma chave de resolução de livro sem rebaixar prioridades já definidas.
+fn registrar_chave(
+    chaves: &mut HashMap<String, (i64, u8)>,
+    chave: String,
+    id: i64,
+    prioridade: u8,
+) {
+    match chaves.get_mut(&chave) {
+        Some(atual) if atual.1 >= prioridade => {}
+        _ => {
+            chaves.insert(chave, (id, prioridade));
+        }
+    }
+}
 
 fn inserir_configuracoes_padrao(conn: &Connection) -> Result<()> {
     for &(chave, valor) in CONFIG_PADRAO {
@@ -1001,5 +1204,132 @@ mod testes {
         assert!(!nome.is_empty());
         let esperado = (chrono::Local::now().ordinal() as i64) % 31_102;
         assert_eq!(v.id, esperado + 1);
+    }
+
+    #[test]
+    fn historico_de_versiculos_e_dedupe() {
+        let s = servico();
+        let ids: Vec<i64> = s
+            .conn
+            .prepare("SELECT id FROM versiculos ORDER BY id LIMIT 3")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+
+        for &id in &ids {
+            s.registrar_versiculo(id).unwrap();
+        }
+        let hist = s.historico_versiculos().unwrap();
+        assert_eq!(hist.len(), 3);
+        assert_eq!(hist[0].versiculo_id, ids[2]);
+        assert_eq!(hist[0].abreviacao, "Gn");
+        assert_eq!(hist[0].capitulo, 1);
+        assert!(!hist[0].texto.is_empty());
+        assert!(!hist[0].acessado_em.is_empty());
+
+        // Acessar de novo o mesmo versículo não duplica a linha e a traz para o topo.
+        s.registrar_versiculo(ids[0]).unwrap();
+        let hist = s.historico_versiculos().unwrap();
+        assert_eq!(hist.len(), 3);
+        assert_eq!(hist[0].versiculo_id, ids[0]);
+        let total: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM historico_versiculos", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn historico_de_versiculos_limite_50() {
+        let s = servico();
+        let ids: Vec<i64> = s
+            .conn
+            .prepare("SELECT id FROM versiculos ORDER BY id LIMIT 60")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        for id in &ids {
+            s.registrar_versiculo(*id).unwrap();
+        }
+        let total: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM historico_versiculos", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 50);
+        let hist = s.historico_versiculos().unwrap();
+        assert_eq!(hist.len(), 20);
+        assert_eq!(hist[0].versiculo_id, ids[59]);
+    }
+
+    #[test]
+    fn busca_por_referencia_genesis_5_2() {
+        let s = servico();
+        for termo in [
+            "Gênesis 5,2",
+            "Genesis 5:2",
+            "Gn 5 2",
+            "gn 5, versículo 2",
+            "Gênesis capítulo 5 versículo 2",
+            "Gênesis 5 vers 2",
+            "Gênesis cap. 5 v. 2",
+            "  gênEsIs   5 , 2  ",
+        ] {
+            let r = s.buscar_por_referencia(termo).unwrap();
+            assert_eq!(r.len(), 1, "termo: {termo}");
+            assert_eq!(r[0].abreviacao, "Gn", "termo: {termo}");
+            assert_eq!(r[0].capitulo, 5, "termo: {termo}");
+            assert_eq!(r[0].versiculo_numero, 2, "termo: {termo}");
+        }
+    }
+
+    #[test]
+    fn busca_por_referencia_outros_livros() {
+        let s = servico();
+
+        let gn = s.buscar_por_referencia("Gn 1:1").unwrap();
+        assert_eq!(gn.len(), 1);
+        assert_eq!(gn[0].versiculo_id, 1);
+        assert_eq!(gn[0].texto, "No princípio, Deus criou os céus e a terra.");
+
+        let jo = s.buscar_por_referencia("Jo 3:16").unwrap();
+        assert_eq!(jo.len(), 1);
+        assert_eq!(jo[0].abreviacao, "Jo");
+        assert_eq!(jo[0].capitulo, 3);
+        assert_eq!(jo[0].versiculo_numero, 16);
+        assert!(jo[0].texto.contains("Deus amou"));
+
+        let sl = s.buscar_por_referencia("Sl 23:1").unwrap();
+        assert_eq!(sl.len(), 1);
+        assert_eq!(sl[0].abreviacao, "Sl");
+
+        let mt = s.buscar_por_referencia("Mateus 15,3").unwrap();
+        assert_eq!(mt.len(), 1);
+        assert_eq!(mt[0].abreviacao, "Mt");
+
+        let ap = s.buscar_por_referencia("Apocalipse 1:1").unwrap();
+        assert_eq!(ap.len(), 1);
+        assert_eq!(ap[0].abreviacao, "Ap");
+    }
+
+    #[test]
+    fn busca_por_referencia_invalida() {
+        let s = servico();
+        for termo in [
+            "", "xyz 1:1", "Gn 5", "Gn 999:1", "Gn 1:999", "cap. 5", "v. 2", "123",
+        ] {
+            assert!(
+                s.buscar_por_referencia(termo).unwrap().is_empty(),
+                "termo: {termo}"
+            );
+        }
     }
 }

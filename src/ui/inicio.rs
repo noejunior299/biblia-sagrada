@@ -77,6 +77,46 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
 
     ui.add_space(28.0);
+    titulo(ui, "Versículos visitados", &p);
+    let versiculos_visitados = app.db.historico_versiculos().unwrap_or_default();
+    if versiculos_visitados.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "Nenhum versículo visitado ainda. Abra um versículo pela busca ou pela leitura.",
+            )
+            .size(13.0)
+            .color(p.ink_soft),
+        );
+    } else {
+        for h in versiculos_visitados.iter().take(5) {
+            let referencia = crate::util::referencia(&h.abreviacao, h.capitulo, h.numero);
+            let quando = crate::util::data_relativa(&h.acessado_em);
+            let id = h.versiculo_id;
+            let trecho = crate::util::truncar(&h.texto, 88);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(referencia)
+                        .size(12.0)
+                        .strong()
+                        .color(p.gold),
+                );
+                ui.label(egui::RichText::new(quando).size(11.0).color(p.ink_soft));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(egui::RichText::new("Abrir").color(p.ink))
+                        .clicked()
+                    {
+                        app.abrir_versiculo(id);
+                    }
+                });
+            });
+            ui.label(egui::RichText::new(trecho).size(13.0).color(p.ink_soft));
+            ui.add_space(8.0);
+        }
+    }
+
+    ui.add_space(28.0);
     titulo(ui, "Favoritos recentes", &p);
     if favoritos.is_empty() {
         ui.label(

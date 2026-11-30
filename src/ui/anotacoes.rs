@@ -35,7 +35,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_sized(
         [ui.available_width(), 36.0],
         egui::TextEdit::singleline(&mut app.anotacoes_termo)
-            .hint_text("Buscar nas anotações")
+            .hint_text(egui::RichText::new("Buscar nas anotações").color(p.ink_soft))
+            .background_color(p.surface)
             .font(fonte_campo),
     );
 

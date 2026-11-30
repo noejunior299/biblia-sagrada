@@ -91,7 +91,9 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 let mut termo = t.borrow_mut();
                 let campo = ui.add_sized(
                     [520.0, 34.0],
-                    egui::TextEdit::singleline(&mut *termo).hint_text("Nome do livro"),
+                    egui::TextEdit::singleline(&mut *termo)
+                        .hint_text(egui::RichText::new("Nome do livro").color(p.ink_soft))
+                        .background_color(p.surface),
                 );
                 if pedir_foco {
                     campo.request_focus();
@@ -159,8 +161,9 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for c in 1..=total {
+                                    let rotulo = egui::RichText::new(c.to_string()).color(p.ink);
                                     if ui
-                                        .add_sized([38.0, 28.0], egui::Button::new(c.to_string()))
+                                        .add_sized([38.0, 28.0], egui::Button::new(rotulo))
                                         .clicked()
                                     {
                                         ir = Some(c);
@@ -259,14 +262,20 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             ui.label(egui::RichText::new("Título").size(12.0).color(p.ink_soft));
             ui.add_sized(
                 [450.0, 32.0],
-                egui::TextEdit::singleline(&mut titulo).hint_text("Um título breve"),
+                egui::TextEdit::singleline(&mut titulo)
+                    .hint_text(egui::RichText::new("Um título breve").color(p.ink_soft))
+                    .background_color(p.surface),
             );
             ui.add_space(10.0);
             ui.label(egui::RichText::new("Conteúdo").size(12.0).color(p.ink_soft));
             ui.add_sized(
                 [450.0, 170.0],
                 egui::TextEdit::multiline(&mut conteudo)
-                    .hint_text("Escreva sua reflexão sobre este versículo..."),
+                    .hint_text(
+                        egui::RichText::new("Escreva sua reflexão sobre este versículo...")
+                            .color(p.ink_soft),
+                    )
+                    .background_color(p.surface),
             );
 
             if !erro.is_empty() {

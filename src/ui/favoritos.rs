@@ -30,7 +30,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_sized(
         [ui.available_width(), 36.0],
         egui::TextEdit::singleline(&mut app.favoritos_termo)
-            .hint_text("Buscar nos favoritos")
+            .hint_text(egui::RichText::new("Buscar nos favoritos").color(p.ink_soft))
+            .background_color(p.surface)
             .font(fonte_campo),
     );
 
