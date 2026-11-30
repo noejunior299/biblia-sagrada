@@ -1,0 +1,163 @@
+//! Design system da versão Rust: paleta derivada do ícone do aplicativo,
+//! tipografia embutida e aplicação consistente no egui.
+
+use crate::data::models::{FamiliaFonte, TamanhoFonte, Tema};
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals,
+};
+
+pub const ESCRITURA: &str = "escritura";
+pub const UI_FONTE: &str = "ui";
+
+const LITERATA: &[u8] = include_bytes!("../assets/fonts/Literata-Variable.ttf");
+const SOURCE_SANS: &[u8] = include_bytes!("../assets/fonts/SourceSans3-Variable.ttf");
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub paper: Color32,
+    pub surface: Color32,
+    pub ink: Color32,
+    pub ink_soft: Color32,
+    pub rule: Color32,
+    pub gold: Color32,
+    pub gold_wash: Color32,
+    pub wine: Color32,
+    pub moss: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub fn palette(tema: Tema) -> Palette {
+    match tema {
+        Tema::Claro => Palette {
+            paper: rgb(0xF5, 0xF2, 0xEA),
+            surface: rgb(0xFB, 0xF9, 0xF4),
+            ink: rgb(0x1C, 0x19, 0x17),
+            ink_soft: rgb(0x6B, 0x62, 0x56),
+            rule: rgb(0xD9, 0xD1, 0xC3),
+            gold: rgb(0x8A, 0x6A, 0x2F),
+            gold_wash: rgb(0xEF, 0xE7, 0xD5),
+            wine: rgb(0x8A, 0x35, 0x35),
+            moss: rgb(0x3F, 0x6B, 0x4A),
+        },
+        Tema::Escuro | Tema::Sistema => Palette {
+            paper: rgb(0x19, 0x13, 0x10),
+            surface: rgb(0x24, 0x1C, 0x18),
+            ink: rgb(0xF1, 0xEA, 0xDF),
+            ink_soft: rgb(0xB3, 0xA6, 0x97),
+            rule: rgb(0x38, 0x2C, 0x25),
+            gold: rgb(0xD4, 0xAF, 0x6A),
+            gold_wash: rgb(0x3A, 0x2F, 0x21),
+            wine: rgb(0xC9, 0x6C, 0x6C),
+            moss: rgb(0x7F, 0xAE, 0x8A),
+        },
+    }
+}
+
+/// Instala as fontes embutidas (OFL) uma vez, antes do primeiro frame.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "literata".to_owned(),
+        FontData::from_static(LITERATA).into(),
+    );
+    fonts.font_data.insert(
+        "source-sans".to_owned(),
+        FontData::from_static(SOURCE_SANS).into(),
+    );
+
+    fonts.families.insert(
+        FontFamily::Name(ESCRITURA.into()),
+        vec!["literata".to_owned()],
+    );
+    fonts.families.insert(
+        FontFamily::Name(UI_FONTE.into()),
+        vec!["source-sans".to_owned()],
+    );
+
+    if let Some(proportional) = fonts.families.get_mut(&FontFamily::Proportional) {
+        proportional.insert(0, "source-sans".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+pub fn font_family(familia: FamiliaFonte) -> FontFamily {
+    match familia {
+        FamiliaFonte::Serif => FontFamily::Name(ESCRITURA.into()),
+        FamiliaFonte::Sans => FontFamily::Name(UI_FONTE.into()),
+        FamiliaFonte::Mono => FontFamily::Monospace,
+    }
+}
+
+pub fn font_id(familia: FamiliaFonte, size: f32) -> FontId {
+    FontId::new(size, font_family(familia))
+}
+
+pub fn escritura_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(ESCRITURA.into()))
+}
+
+/// Aplica tema, cores e escala tipográfica. Chamado sempre que uma preferência muda.
+pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: FamiliaFonte) {
+    let p = palette(tema);
+    let mut visuals = match tema {
+        Tema::Claro => Visuals::light(),
+        Tema::Escuro | Tema::Sistema => Visuals::dark(),
+    };
+
+    visuals.panel_fill = p.paper;
+    visuals.window_fill = p.surface;
+    visuals.override_text_color = Some(p.ink);
+    visuals.hyperlink_color = p.gold;
+    visuals.faint_bg_color = p.gold_wash;
+    visuals.code_bg_color = p.gold_wash;
+    visuals.selection.bg_fill = p.gold_wash;
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.gold);
+    visuals.striped = false;
+
+    let widget = &mut visuals.widgets;
+    widget.noninteractive.bg_fill = p.paper;
+    widget.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.rule);
+    widget.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.ink_soft);
+    widget.inactive.bg_fill = p.surface;
+    widget.inactive.bg_stroke = Stroke::new(1.0_f32, p.rule);
+    widget.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.hovered.bg_fill = p.gold_wash;
+    widget.hovered.bg_stroke = Stroke::new(1.0_f32, p.gold);
+    widget.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.active.bg_fill = p.gold_wash;
+    widget.active.bg_stroke = Stroke::new(1.0_f32, p.gold);
+    widget.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.open.bg_fill = p.surface;
+    widget.open.bg_stroke = Stroke::new(1.0_f32, p.rule);
+    widget.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
+    style
+        .text_styles
+        .insert(TextStyle::Small, font_id(familia, 12.0));
+    style
+        .text_styles
+        .insert(TextStyle::Body, font_id(familia, 14.0));
+    style
+        .text_styles
+        .insert(TextStyle::Button, font_id(familia, 14.0));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, escritura_font(24.0));
+    style.text_styles.insert(
+        TextStyle::Name(ESCRITURA.into()),
+        escritura_font(tamanho.px() + 2.0),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Name(UI_FONTE.into()), font_id(familia, 14.0));
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.window_margin = egui::Margin::same(16);
+    ctx.set_style(std::sync::Arc::new(style));
+}

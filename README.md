@@ -1,222 +1,119 @@
 # Bíblia Sagrada — King James em Português
 
 > "No princípio era o Verbo, e o Verbo estava com Deus, e o Verbo era Deus." — João 1:1
->
-> "Lâmpada para os meus pés é tua palavra, e luz para o meu caminho." — Salmos 119:105
->
-> "Toda a Escritura é divinamente inspirada, e proveitosa para ensinar, para redarguir, para corrigir, para instruir em justiça." — 2 Timóteo 3:16
 
-Aplicativo desktop da Bíblia Sagrada King James em Português, desenvolvido em Electron, React, TypeScript e SQLite. Leitura offline, busca, favoritos, anotações e histórico — com foco em reverência, sobriedade e fidelidade ao texto.
+Aplicativo desktop **100% em Rust** para leitura offline da Bíblia Sagrada King James em Português. Busca, favoritos, anotações, histórico e temas, com dados guardados apenas no seu computador.
 
-![Bíblia Sagrada](./assets/screenshot.png)
+![Leitura da Bíblia](./docs/screenshots/biblia.png)
 
 ---
 
-## Propósito
+## Versão Rust
 
-Este projeto existe para tornar a leitura e o estudo da Palavra acessíveis, estáveis e sem distrações. Destina-se a quem deseja meditar, estudar e guardar a Escritura no dia a dia, com total funcionamento offline e dados mantidos localmente. Não há coleta de dados nem dependência de serviços externos.
-
-"Escondi a tua palavra no meu coração, para eu não pecar contra ti." — Salmos 119:11
-
-## Fundamento Bíblico
-
-- "Toda a Escritura é divinamente inspirada..." — 2 Timóteo 3:16-17
-- "Porque a palavra de Deus é viva e eficaz..." — Hebreus 4:12
-- "A lei do Senhor é perfeita, e refrigera a alma..." — Salmos 19:7
-
-## Funcionalidades
-
-- **Leitura** — Navegação por livros, capítulos e versículos. Temas claro, escuro e automático. Tipografia configurável (tamanho e família).
-- **Busca** — Busca por palavras ou frases, com filtros por livro e testamento, e destaque dos termos.
-- **Favoritos** — Marcação de versículos com ordenação e exportação.
-- **Anotações** — Editor para reflexões vinculadas a cada versículo, com busca e gerenciamento local.
-- **Recursos adicionais** — Versículo do dia, histórico de leitura, estatísticas de uso e funcionamento completamente offline.
-
-## Tecnologias
+Esta versão substitui a implementação anterior em Electron/React/TypeScript por:
 
 | Camada | Tecnologia |
 |---|---|
-| Interface | React 19, TypeScript, Tailwind CSS, shadcn/ui, Lucide React |
-| Desktop | Electron 37, Electron Forge, Vite |
-| Dados | SQLite3 com índices FTS |
-| Build | Vite, Electron Forge |
+| Interface | Rust + [eframe/egui](https://github.com/emilk/egui), fontes Literata e Source Sans 3 embutidas |
+| Dados | SQLite via [rusqlite](https://github.com/rusqlite/rusqlite) (bundled), FTS5 para busca |
+| Texto bíblico | `assets/KJA.json` incluído no binário (66 livros, 1.189 capítulos, 31.102 versículos) |
+| Empacotamento | `cargo build --release`, `cargo deb`, `cargo install` |
+
+Não há Node.js, Electron, navegador embutido, IPC nem serviços externos. As decisões de migração estão em [`docs/rust-migration-spec.md`](./docs/rust-migration-spec.md) e o contrato de código em [`docs/rust-api-contract.md`](./docs/rust-api-contract.md).
+
+## Funcionalidades
+
+- **Leitura** — 66 livros, capítulos e versículos; coluna de leitura em serif com numeração dourada opcional; temas claro, escuro e sistema; tamanho e família de fonte configuráveis.
+- **Busca** — palavras e frases com FTS5, filtros por livro/testamento, busca exata, destaque dos termos, resposta com debounce de 500 ms (`Ctrl+K`).
+- **Favoritos** — marcar versículos durante a leitura ou busca, filtrar, ordenar, copiar e remover (`Ctrl+D`).
+- **Anotações** — criar, editar e remover reflexões vinculadas a versículos; busca e ordenação locais.
+- **Início** — versículo do dia, retomada da leitura, histórico e atalhos para favoritos e anotações.
+- **Configurações** — aparência, tipografia e dados aplicados imediatamente, sem botão "Salvar".
+- **Atalhos** — `Ctrl+K` busca · `Ctrl+B` Bíblia · `Ctrl+D` favoritos · `Ctrl+Home` início · `←/→` capítulo · `Esc` fecha janelas.
+
+## Telas
+
+| Tela | Screenshot |
+|---|---|
+| Início | [`docs/screenshots/inicio.png`](./docs/screenshots/inicio.png) |
+| Leitura | [`docs/screenshots/biblia.png`](./docs/screenshots/biblia.png) |
+| Busca | [`docs/screenshots/busca.png`](./docs/screenshots/busca.png) |
+| Favoritos | [`docs/screenshots/favoritos.png`](./docs/screenshots/favoritos.png) |
+| Anotações | [`docs/screenshots/anotacoes.png`](./docs/screenshots/anotacoes.png) |
+| Configurações | [`docs/screenshots/configuracoes.png`](./docs/screenshots/configuracoes.png) |
 
 ## Pré-requisitos
 
-- Node.js 18 ou superior
-- Bun (gerenciador recomendado) ou npm
-- Git
-
-Para Ubuntu/Debian, dependências nativas para compilação de módulos:
+- Rust estável (rustup) com `cargo`, `rustc`, `rustfmt` e `clippy`.
+- No Linux: `libx11-dev libxkbcommon-dev libwayland-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev libasound2-dev libfontconfig1-dev pkg-config`.
 
 ```bash
-sudo apt update
-sudo apt install nodejs git build-essential libnss3-dev libatk-bridge2.0-dev libxkbcommon-dev libxcomposite-dev libxdamage-dev libxrandr-dev libgbm-dev libxss-dev libasound2-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-## Instalação e Execução
-
-1. Clone o repositório:
+## Instalação e execução
 
 ```bash
 git clone https://github.com/noejunior299/biblia-sagrada.git
 cd biblia-sagrada
+
+cargo build --release
+cargo run --release
+
+# Verificação
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
-2. Instale as dependências:
+O banco é criado em `~/.local/share/biblia-sagrada/biblia.db` (ou equivalente no seu sistema) na primeira execução. A importação de `KJA.json` acontece apenas uma vez; favoritos, anotações e histórico nunca são apagados por uma reimportação.
+
+### Empacotamento
 
 ```bash
-bun install
+cargo install cargo-deb cargo-rpm
+cargo deb          # gera .deb em target/debian/
+cargo rpm build    # gera .rpm em target/rpm/
 ```
 
-3. Execute em desenvolvimento:
+### Capturas de tela
 
 ```bash
-bun run dev
+# Requer Xvfb e ImageMagick
+scripts/capture-screenshots.sh target/release/biblia-sagrada docs/screenshots
 ```
 
-4. Verificação de tipos e lint:
+As variáveis `BIBLIA_DEMO=1` e `BIBLIA_DEMO_PAGE=inicio|biblia|busca|favoritos|anotacoes|configuracoes` abrem uma tela específica com dados de exemplo; são usadas apenas pelo script de captura.
 
-```bash
-bun run type-check
-bun run lint
-```
+## Design
 
-5. Empacotamento local (sem instalador):
+A identidade visual foi redesenhada a partir do ícone do aplicativo: velino `#F5F2EA`, couro `#191310` e dourado `#8A6A2F` / `#D4AF6A`, com o texto bíblico como único gesto expressivo. O diagnóstico, os tokens e a auto-crítica estão em [`docs/design-brief.md`](./docs/design-brief.md). O skill [`frontend-design`](./.opencode/skill/frontend-design/SKILL.md) (Apache-2.0, origem: `anthropics/skills`) foi instalado no projeto.
 
-```bash
-bun run package
-```
-
-6. Gerar pacote para Ubuntu/Debian:
-
-```bash
-bun run make:deb
-```
-
-O arquivo `.deb` será gerado em `out/production/make/`.
-
-## Empacotamento
-
-| Alvo | Comando |
-|---|---|
-| Ubuntu/Debian (.deb) | `bun run make:deb` |
-| Todas as plataformas Linux | `bun run make:linux` |
-| Windows | `bun run make:win` |
-| RPM | `bun run make:rpm` |
-
-## Estrutura do Projeto
+## Estrutura
 
 ```
-biblia-sagrada/
-├── src/
-│   ├── components/       # Componentes React
-│   │   └── ui/           # Componentes base de interface
-│   ├── pages/            # Páginas principais
-│   ├── hooks/            # Hooks React
-│   ├── database/         # Camada de banco de dados (SQLite, serviços, migração)
-│   ├── types/            # Definições TypeScript
-│   ├── utils/            # Utilitários
-│   ├── main.ts           # Processo principal do Electron
-│   ├── preload.ts        # Preload seguro (contextIsolation)
-│   └── renderer.tsx      # Aplicação React
-├── assets/               # Recursos estáticos (ícones, KJA.json)
-├── forge.config.ts       # Configuração do Electron Forge
-├── vite.*.config.ts      # Configurações Vite (main, preload, renderer)
-└── package.json
+src/
+├── main.rs              # janela e inicialização do eframe
+├── app.rs               # estado, navegação, atalhos e ações
+├── theme.rs             # paleta, fontes e estilo do egui
+├── util.rs              # referências, datas e destaque de busca
+├── data/
+│   ├── models.rs        # tipos de domínio
+│   ├── seed.rs          # leitura de KJA.json
+│   ├── service.rs       # SQLite, FTS5 e operações de dados
+│   └── mod.rs
+└── ui/
+    ├── sidebar.rs, inicio.rs, biblia.rs, busca.rs,
+    ├── favoritos.rs, anotacoes.rs, configuracoes.rs,
+    └── overlays.rs
+assets/
+├── KJA.json             # texto bíblico (4,4 MB)
+├── fonts/               # Literata e Source Sans 3 (OFL)
+└── icon-*.png           # ícones do aplicativo
 ```
-
-## Scripts
-
-| Script | Descrição |
-|---|---|
-| `bun run dev` | Inicia em modo desenvolvimento |
-| `bun run build` | Compila a aplicação |
-| `bun run package` | Empacota sem gerar instalador |
-| `bun run make:deb` | Gera pacote .deb |
-| `bun run make:rpm` | Gera pacote .rpm |
-| `bun run make:linux` | Gera todos os alvos Linux |
-| `bun run lint` | Executa ESLint |
-| `bun run lint:fix` | Corrige problemas de lint |
-| `bun run type-check` | Verifica tipos TypeScript |
-| `bun run clean` | Remove `out`, `dist`, `.vite` e `.temp` |
-
-## Banco de Dados
-
-SQLite local, sem servidor. Tabelas principais:
-
-- `livros` — metadados dos livros bíblicos
-- `versiculos` — texto dos versículos com índice FTS
-- `favoritos` — versículos marcados
-- `anotacoes` — anotações do usuário
-- `historico_leitura` — histórico de navegação
-- `configuracoes` — preferências
-
-A carga inicial é feita a partir de `assets/KJA.json` via `scripts/migrate-json-to-sqlite`. O banco fica no diretório de dados do usuário e não é enviado a terceiros.
-
-## Segurança
-
-- `contextIsolation` habilitado, `nodeIntegration` desabilitado no renderer
-- Comunicação via `preload` com API mínima e validada (IPC)
-- Content Security Policy restritiva
-- Validação de navegação externa (links abertos no navegador do sistema)
-
-## Personalização
-
-**Temas:** claro, escuro e sistema (segue o sistema operacional).
-
-**Tipografia:** tamanhos pequeno, médio, grande e extra grande; famílias sistema, serif, sans-serif e monoespaçada.
-
-## Contribuição
-
-1. Faça um fork do projeto
-2. Crie sua branch (`git checkout -b feature/nome-da-feature`)
-3. Commit com mensagem descritiva (`git commit -m "feat: descrição"`)
-4. Push (`git push origin feature/nome-da-feature`)
-5. Abra um Pull Request para `dev`
-
-Diretrizes:
-
-- TypeScript com tipagem rigorosa
-- Seguir configuração ESLint do projeto
-- Mensagens de commit no padrão convencional
-- Testar em Linux (alvo principal) e, quando possível, em outras plataformas
-- Manter a documentação atualizada
-- Zelar por linguagem e conteúdo compatíveis com o propósito da obra
-
-"Portanto, quer comais quer bebais, ou façais outra qualquer coisa, fazei tudo para glória de Deus." — 1 Coríntios 10:31
 
 ## Licença
 
-Licenciado sob MIT. Consulte o arquivo [LICENSE](LICENSE).
-
-## Agradecimentos
-
-- Tradução King James em Português
-- Equipe Electron, React, Vite, Tailwind CSS, shadcn/ui e Lucide
-
-## Suporte
-
-- Issues: [GitHub Issues](https://github.com/noejunior299/biblia-sagrada/issues)
-- Discussões: [GitHub Discussions](https://github.com/noejunior299/biblia-sagrada/discussions)
-- Email: bibliasagrada@noejunior.me
-
-## Versões
-
-### v1.0.0
-
-- Leitura completa da Bíblia
-- Favoritos, anotações, busca, temas, versículo do dia, histórico e empacotamento .deb
-
-### Próximas versões
-
-- Planos de leitura
-- Comentários e referências cruzadas
-- Mapas bíblicos
-- Sincronização opcional
-- Múltiplas traduções
-- Modo apresentação
-
----
+MIT. Consulte [`LICENSE`](./LICENSE). As fontes embutidas são licenciadas sob SIL Open Font License (ver `assets/fonts/OFL-*.txt`).
 
 Soli Deo Gloria.
