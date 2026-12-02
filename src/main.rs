@@ -4,6 +4,7 @@
 
 mod app;
 mod data;
+mod native_menu;
 mod theme;
 mod ui;
 mod util;
