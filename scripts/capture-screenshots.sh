@@ -47,7 +47,7 @@ capture() {
   wait "$app_pid" 2>/dev/null || true
 }
 
-for pagina in inicio biblia busca favoritos anotacoes configuracoes; do
+for pagina in inicio biblia busca favoritos anotacoes historico configuracoes; do
   capture "$pagina" "$pagina"
 done
 

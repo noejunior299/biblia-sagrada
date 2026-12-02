@@ -12,6 +12,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  VERSION: 1.4.0
 
 jobs:
   fmt:
@@ -110,4 +111,121 @@ jobs:
           path: |
             target/release/rpmbuild/RPMS/**/*.rpm
             target/release/rpmbuild/SRPMS/**/*.rpm
+          if-no-files-found: error
+
+  appimage:
+    name: appimage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema e Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev xvfb
+      - uses: Swatinem/rust-cache@v2
+      - name: Gerar AppImage (com smoke test)
+        # O script baixa o appimagetool de AppImageKit e usa
+        # --appimage-extract-and-run quando o FUSE não está disponível.
+        env:
+          VERSAO: ${{ env.VERSION }}
+          SMOKE_TEST: "1"
+        run: scripts/make-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-appimage
+          path: target/appimage/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Empacotar exe, ícones e .desktop em ZIP
+        shell: pwsh
+        run: |
+          $pkg = "target/package/biblia-sagrada-$env:VERSION-x86_64-windows"
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item -Path "target/release/biblia-sagrada.exe" -Destination $pkg
+          Copy-Item -Path "assets/icon.ico","assets/icon-256.png","assets/biblia-sagrada.desktop","README.md","LICENSE" -Destination $pkg
+          Compress-Archive -Path (Join-Path $pkg "*") -DestinationPath "$pkg.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-windows
+          path: target/package/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macos
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Criar .app com Info.plist e ícone, .dmg e ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="target/package/BibliaSagrada.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          install -m 0755 target/release/biblia-sagrada "$APP/Contents/MacOS/biblia-sagrada"
+
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
+            <key>CFBundleExecutable</key><string>biblia-sagrada</string>
+            <key>CFBundleIdentifier</key><string>io.github.noejunior299.biblia-sagrada</string>
+            <key>CFBundleName</key><string>Bíblia Sagrada</string>
+            <key>CFBundleDisplayName</key><string>Bíblia Sagrada</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleIconFile</key><string>biblia-sagrada.icns</string>
+            <key>LSMinimumSystemVersion</key><string>10.15</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+
+          ICONSET="$APP/Contents/Resources/biblia-sagrada.iconset"
+          mkdir -p "$ICONSET"
+          sips -z 16 16     assets/icon-16.png   --out "$ICONSET/icon_16x16.png"      >/dev/null
+          sips -z 32 32     assets/icon-32.png   --out "$ICONSET/icon_16x16@2x.png"   >/dev/null
+          sips -z 32 32     assets/icon-32.png   --out "$ICONSET/icon_32x32.png"      >/dev/null
+          sips -z 64 64     assets/icon-128.png  --out "$ICONSET/icon_32x32@2x.png"   >/dev/null
+          sips -z 128 128   assets/icon-128.png  --out "$ICONSET/icon_128x128.png"    >/dev/null
+          sips -z 256 256   assets/icon-256.png  --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   assets/icon-256.png  --out "$ICONSET/icon_256x256.png"    >/dev/null
+          sips -z 512 512   assets/icon-256.png  --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   assets/icon-256.png  --out "$ICONSET/icon_512x512.png"    >/dev/null
+          sips -z 1024 1024 assets/icon-256.png  --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/biblia-sagrada.icns"
+          rm -rf "$ICONSET"
+
+          # Assinatura ad-hoc apenas para o artefato de CI; não é notarização.
+          codesign --force --deep --sign - "$APP" || echo "AVISO: codesign ad-hoc falhou"
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP" \
+            "target/package/biblia-sagrada-${VERSION}-macos.app.zip"
+          hdiutil create -volname "Biblia Sagrada" -srcfolder "$APP" -ov \
+            -format UDZO "target/package/biblia-sagrada-${VERSION}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-macos
+          path: |
+            target/package/*.dmg
+            target/package/*.zip
           if-no-files-found: error

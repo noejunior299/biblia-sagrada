@@ -1,76 +1,119 @@
 # Roadmap de empacotamento — biblia-sagrada
 
-> **Status: planejado (placeholder).** Nenhum artefato de AppImage, Flatpak,
-> Windows ou macOS foi gerado nesta rodada. A release `1.3.0` continua
-> publicando apenas `.deb` e `.rpm`, como nas versões `1.2.0` e `1.2.1`.
-> Este documento registra o estado atual e o plano para a issue **#29**.
+> **Status (issue #29): parcialmente entregue na branch `rust/final-seven`.**
+> A release `1.4.0` ainda não foi publicada; nenhuma tag ou GitHub Release foi
+> criada por este agente. Os artefatos abaixo são gerados pelo CI como
+> artefatos de workflow e/ou localmente, e devem ser anexados manualmente à
+> Release pelo coordenador (ver `docs/release.md`).
 
-## Estado atual (1.3.0)
+## Estado real por alvo
 
-| Alvo | Formato | Situação |
-| --- | --- | --- |
-| Debian / Ubuntu | `.deb` (`cargo deb`) | Disponível desde 1.2.0 |
-| Fedora / RHEL | `.rpm` (`cargo rpm build`) | Disponível desde 1.2.0 |
-| Linux universal | AppImage | **Planejado** |
-| Linux universal | Flatpak | **Planejado** |
-| Windows | `.exe` / `.msi` (Squirrel/ZIP no legado) | **Planejado** |
-| macOS | `.app` / `.dmg` | **Planejado** |
+| Alvo | Formato | Situação | Como é gerado |
+| --- | --- | --- | --- |
+| Debian / Ubuntu | `.deb` | Disponível desde 1.2.0 | `cargo deb` (job `deb`) |
+| Fedora / RHEL | `.rpm` binário + SRPM | Disponível desde 1.2.0 | `cargo rpm build` (job `rpm`) |
+| Linux universal | `.AppImage` | **Implementado (1.4.0)** | `scripts/make-appimage.sh` (job `appimage`) |
+| Linux universal | Flatpak | **Não implementado** | — |
+| Windows | `.zip` com `.exe`, ícones e `.desktop` | **Implementado (1.4.0)** | job `windows` em `windows-latest` |
+| macOS | `.app` (em ZIP) e `.dmg` | **Implementado (1.4.0)** | job `macos` em `macos-latest` |
 
-Os formatos existentes são configurados em `Cargo.toml`
-(`[package.metadata.deb]` e `[package.metadata.rpm]`) e validados pelo CI em
-`.github/workflows/ci.yml`. Os novos alvos entrarão no mesmo fluxo de artefatos,
-mas **sem publicação automática**: a publicação na GitHub Release continua
-manual, conforme `docs/release.md`.
+Todos os jobs fazem upload com `actions/upload-artifact@v4`. Não há action de
+publicação automática: a publicação na GitHub Release continua manual.
 
-## Plano por alvo
+## Linux
 
-### AppImage (Linux)
+### `.deb` e `.rpm`
 
-- Ferramenta candidata: `linuxdeploy` + plugin `qt`/`gtk`, ou `appimage-builder`,
-  executados em um runner Ubuntu com as libs de runtime já usadas pelo `.deb`.
-- Entrada: binário `target/release/biblia-sagrada`, `assets/biblia-sagrada.desktop`,
-  `assets/icon-256.png` e `assets/icon.svg`.
-- Saída prevista: `biblia-sagrada-1.3.0-x86_64.AppImage`.
-- Pendências: verificar `StartupWMClass`, `Exec` relativo (`$APPDIR`) e o
-  ícone da janela (não pode regredir em relação ao `.deb`).
+São configurados em `Cargo.toml` (`[package.metadata.deb]` e
+`[package.metadata.rpm]`), com spec em `.rpm/biblia-sagrada.spec`. O `.desktop`
+e os ícones 48/128/256 px e SVG são sincronizados entre `assets/` e `.rpm/`.
+O `.desktop` usa `Version=1.0` (versão da especificação Freedesktop.org) e
+registra a versão do aplicativo em `X-AppVersion=1.4.0`.
 
-### Flatpak (Linux)
+### AppImage
 
-- Ferramenta candidata: `flatpak-builder` com runtime `org.freedesktop.Platform`
-  e SDK correspondentes; manifest `io.github.noejunior299.BibliaSagrada.yml`.
-- Entrada: fonte do crate + assets; dependências do sistema resolvidas pelo SDK
-  (mesma lista de `libx11`, `libxkbcommon`, `wayland`, `alsa` e `gtk3` do RPM).
-- Saída prevista: `.flatpak` / bundle único para instalação local.
-- Pendências: escolher o ID de aplicativo e validar permissões (a app é
-  offline e não precisa de rede; precisa apenas de `home` para o banco de dados).
+`scripts/make-appimage.sh`:
 
-### Windows
+1. `cargo build --release`.
+2. Monta `target/appimage/AppDir` com `usr/bin/biblia-sagrada`, `.desktop` com
+   `Exec=biblia-sagrada`, ícone 256 px em `usr/share/icons/hicolor`,
+   `AppRun` e `.DirIcon`.
+3. Baixa `appimagetool-x86_64.AppImage` da release **continuous** do
+   AppImageKit e gera
+   `target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage`.
+4. Se o FUSE não estiver disponível, executa o appimagetool (e o smoke test)
+   com `--appimage-extract-and-run`; o AppImage final continua sendo um
+   AppImage comum e funcionará normalmente em sistemas com FUSE.
 
-- Ferramenta candidata: `cargo build --release --target x86_64-pc-windows-msvc`
-  seguido de WiX Toolset (`.msi`) ou `cargo-wix`; `.exe` standalone como
-  artefato de fallback.
-- Saída prevista: `biblia-sagrada-1.3.0-x86_64.exe` e
-  `biblia-sagrada-1.3.0-x86_64.msi`.
-- Pendências: empacotar `assets/icon.ico`, registrar o `.desktop` equivalente
-  no menu Iniciar (atalho com ícone) e validar o SQLite embutido sem dependências
-  externas.
+O job `appimage` valida o resultado com `SMOKE_TEST=1` sob Xvfb. Na máquina
+onde o script foi executado localmente, `/dev/fuse` existe mas a biblioteca
+`libfuse.so.2` não está disponível, então o caminho `--appimage-extract-and-run`
+foi usado e o smoke test passou. A validação final foi feita com o caminho
+padrão do script (`cargo build --release`, sem `BIBLIA_SKIP_BUILD`), depois que
+os demais agentes concluíram a integração de `src/**`. Durante a integração,
+o build chegou a falhar transitoriamente enquanto `src/ui/mod.rs` ainda não
+declarava o módulo `historico`; não é uma limitação do empacotamento.
 
-### macOS
+> **Limitação conhecida:** o AppImage carrega apenas o binário e os dados;
+> bibliotecas de runtime do sistema (X11, Wayland, GTK 3, ALSA, fontconfig)
+> precisam estar presentes na distribuição de destino. Um bundle com todas as
+> dependências exigiria `linuxdeploy` + plugins ou `appimage-builder` e não foi
+> feito nesta rodada.
 
-- Ferramenta candidata: `cargo build --release --target aarch64-apple-darwin`
-  (e `x86_64-apple-darwin` via cross-compilação se disponível), `bundle` ou
-  `cargo-bundle` para `.app`, e `hdiutil`/`create-dmg` para `.dmg`.
-- Saída prevista: `BibliaSagrada.app` e `biblia-sagrada-1.3.0.dmg`.
-- Pendências: ícone `.icns` derivado de `assets/icon-256.png`, assinatura/
-  notarização (fora do escopo inicial) e validação do finder.
+### Flatpak (pendente)
 
-## Critérios de aceitação para a próxima rodada
+Continua sem manifest. Seria necessário `flatpak-builder` com o runtime
+`org.freedesktop.Platform`, ID de aplicativo definido e o mesmo conjunto de
+dependências do RPM. Fora do escopo entregue nesta rodada da issue #29.
 
-1. Cada alvo produz um artefato com nome/versão previsíveis (1.3.0 ou superior).
-2. `.desktop` e ícones válidos em todos os alvos Linux; equivalente de atalho e
-   ícone em Windows/macOS.
-3. CI gera e faz upload dos artefatos, sem action de publicação automática.
-4. `docs/release.md` lista os novos formatos e o coordenador os anexa manualmente
-   à Release por tag.
-5. Nenhum artefato prometido neste roadmap é anunciado como existente antes de
-   ser de fato gerado e validado.
+## Windows
+
+O job `windows` roda em `windows-latest`: `cargo build --release --locked` e
+empacota, com `Compress-Archive`, o `biblia-sagrada.exe` junto de
+`assets/icon.ico`, `assets/icon-256.png`, `assets/biblia-sagrada.desktop`,
+`README.md` e `LICENSE` em:
+
+```
+biblia-sagrada-1.4.0-x86_64-windows.zip
+```
+
+O `.desktop` é incluído como referência/documentação (o formato é
+Freedesktop.org e não é usado pelo Windows). Um atalho real no menu Iniciar,
+`.msi`/`.exe` instalador e assinatura de código **não** foram implementados.
+O ZIP é apenas um artefato de CI; não há publicação automática.
+
+## macOS
+
+O job `macos` roda em `macos-latest` e produz:
+
+- `BibliaSagrada.app` (ZIP: `biblia-sagrada-1.4.0-macos.app.zip`), com
+  `Contents/MacOS/biblia-sagrada`, `Info.plist` com
+  `CFBundleIdentifier=io.github.noejunior299.biblia-sagrada`, versão `1.4.0`
+  e ícone `biblia-sagrada.icns` gerado por `iconutil` a partir dos PNG em
+  `assets/`;
+- `biblia-sagrada-1.4.0.dmg`, criado com `hdiutil create -format UDZO`.
+
+É aplicada assinatura ad-hoc (`codesign --sign -`) apenas para que o bundle
+seja válido no runner. **Não há assinatura de desenvolvedor nem notarização**;
+o macOS Gatekeeper pode bloquear o `.dmg` baixado até que seja assinado e
+notarizado ou aberto com a opção “Abrir mesmo assim”.
+
+### Por que macOS exige um runner macOS
+
+O build não pode ser feito no Linux: o SDK do macOS e as ferramentas Apple
+(`iconutil`, `codesign`, `hdiutil`) só existem em macOS, e a distribuição do
+SDK é restrita pela licença da Apple. Além disso, o eframe/egui usa backends
+nativos (`objc2`, AppKit/CoreGraphics) que precisam ser compilados contra esse
+SDK. Cross-compilação a partir do Linux não é suportada neste projeto; o job
+`macos` é a única via para esse artefato.
+
+## Critérios de aceitação
+
+- [x] Artefatos com nome e versão previsíveis (1.4.0).
+- [x] `.desktop` e ícones válidos nos alvos Linux; ícone e atalho equivalente
+      no ZIP do Windows e no `.app` do macOS.
+- [x] CI gera e faz upload dos artefatos, sem publicação automática.
+- [x] `docs/release.md` lista os novos formatos e instrui o coordenador a
+      anexá-los manualmente à Release por tag.
+- [ ] Flatpak, instalador Windows (`.msi`) e assinatura/notarização macOS —
+      pendentes, fora desta rodada.

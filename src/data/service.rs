@@ -15,18 +15,20 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+/// Reexportado para quem usa `crate::data::service::EstadoImportacao`.
+pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
     HistoricoVersiculo, Livro, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
     VERSAO_EXPORTACAO,
 };
-use crate::data::seed::{self, VersiculoSeed};
+use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
 
 const SCHEMA_SQL: &str = r#"
@@ -197,6 +199,69 @@ const PALAVRAS_REFERENCIA: &[&str] = &[
     "verso",
 ];
 
+/// Cursor da importação diferida (#41): um livro por `passo_importacao`.
+///
+/// O seed é parseado uma única vez; os capítulos/versículos ficam agrupados
+/// por livro para que cada passo insira apenas o livro corrente.
+struct Importacao {
+    /// 66 livros do seed, em ordem canônica.
+    livros: Vec<Livro>,
+    /// Capítulos agrupados pelo índice do livro em `livros`.
+    capitulos: Vec<Vec<CapituloSeed>>,
+    /// Versículos agrupados pelo índice do livro em `livros`.
+    versiculos: Vec<Vec<VersiculoSeed>>,
+    /// Próximo livro a importar (0..=66).
+    proximo: usize,
+    /// Triggers removidos na abertura: popular o FTS uma vez no último passo.
+    fts_pendente: bool,
+}
+
+impl Importacao {
+    fn do_seed() -> Result<Self> {
+        let (livros, capitulos, versiculos) = seed::carregar_tudo()?;
+        let total = livros.len();
+        let mut por_livro_capitulos = vec![Vec::new(); total];
+        let mut por_livro_versiculos = vec![Vec::new(); total];
+
+        for capitulo in capitulos {
+            let indice = (capitulo.livro_id - 1) as usize;
+            por_livro_capitulos
+                .get_mut(indice)
+                .ok_or_else(|| {
+                    BibliaError::Outro(format!(
+                        "capítulo do livro {} fora do seed",
+                        capitulo.livro_id
+                    ))
+                })?
+                .push(capitulo);
+        }
+        for versiculo in versiculos {
+            let indice = (versiculo.livro_id - 1) as usize;
+            por_livro_versiculos
+                .get_mut(indice)
+                .ok_or_else(|| {
+                    BibliaError::Outro(format!(
+                        "versículo do livro {} fora do seed",
+                        versiculo.livro_id
+                    ))
+                })?
+                .push(versiculo);
+        }
+
+        Ok(Self {
+            livros,
+            capitulos: por_livro_capitulos,
+            versiculos: por_livro_versiculos,
+            proximo: 0,
+            fts_pendente: false,
+        })
+    }
+
+    fn total(&self) -> usize {
+        self.livros.len()
+    }
+}
+
 /// Serviço de dados com uma conexão SQLite própria.
 pub struct SqliteBibliaService {
     conn: Connection,
@@ -205,29 +270,48 @@ pub struct SqliteBibliaService {
     /// `DELETE`+`INSERT` duplicado quando o chamador registra o mesmo versículo
     /// duas vezes seguidas; um acesso a outro versículo libera a proteção.
     ultimo_registrado: Cell<Option<i64>>,
+    /// Importação em curso (apenas em `abrir_com_progresso` com banco vazio).
+    /// `None` quando o banco já estava pronto ou após o último passo.
+    importacao: Option<Importacao>,
 }
 
 impl SqliteBibliaService {
     /// Abre (ou cria) `dirs::data_local_dir()/biblia-sagrada/biblia.db`.
+    /// Com banco vazio, importa o KJA de uma vez (comportamento legado).
     pub fn open() -> Result<Self> {
-        let diretorio = dirs::data_local_dir()
-            .ok_or_else(|| BibliaError::Outro("diretório local de dados indisponível".into()))?
-            .join("biblia-sagrada");
-        std::fs::create_dir_all(&diretorio)?;
-        Self::open_path(&diretorio.join("biblia.db"))
+        let caminho = caminho_padrao()?;
+        Self::open_path(&caminho)
+    }
+
+    /// Abre o banco padrão **sem** importar os 31.102 versículos (#41).
+    ///
+    /// Schema, FTS, índices e configurações são criados normalmente. Num banco
+    /// vazio devolve `EmAndamento { atual: 0, total: 66 }`: o chamador deve
+    /// chamar `passo_importacao()` uma vez por frame até `Concluido`. Num banco
+    /// já populado devolve `Concluido` e configura o FTS normalmente.
+    pub fn abrir_com_progresso() -> Result<(Self, EstadoImportacao)> {
+        let caminho = caminho_padrao()?;
+        Self::abrir_path_com_progresso(&caminho)
     }
 
     /// Abre um banco em arquivo arbitrário (útil em testes e migrações).
     pub fn open_path(caminho: &Path) -> Result<Self> {
-        Self::inicializar(Connection::open(caminho)?)
+        Self::inicializar(Connection::open(caminho)?, true).map(|(servico, _)| servico)
+    }
+
+    /// Variante de [`Self::abrir_com_progresso`] com caminho explícito.
+    pub fn abrir_path_com_progresso(caminho: &Path) -> Result<(Self, EstadoImportacao)> {
+        Self::inicializar(Connection::open(caminho)?, false)
     }
 
     /// Banco em memória, com o mesmo schema/seed; usado pelos testes.
     pub fn open_in_memory() -> Result<Self> {
-        Self::inicializar(Connection::open_in_memory()?)
+        Self::inicializar(Connection::open_in_memory()?, true).map(|(servico, _)| servico)
     }
 
-    fn inicializar(conn: Connection) -> Result<Self> {
+    /// Inicialização comum a `open()` (carga síncrona) e `abrir_com_progresso()`
+    /// (carga diferida, um livro por passo).
+    fn inicializar(conn: Connection, importar_tudo: bool) -> Result<(Self, EstadoImportacao)> {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
              PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON;",
@@ -265,8 +349,9 @@ impl SqliteBibliaService {
 
         #[cfg(debug_assertions)]
         let cronometro = std::time::Instant::now();
+        let mut fts_pendente = false;
 
-        if importar {
+        if importar && importar_tudo {
             // Sem triggers durante a carga: 31.102 inserções não pagam, cada
             // uma, por uma consulta auxiliar no FTS. O índice é populado uma
             // única vez, depois do commit.
@@ -283,6 +368,13 @@ impl SqliteBibliaService {
                 "[biblia-sagrada] importação em lote do KJA concluída em {:?}",
                 cronometro.elapsed()
             );
+        } else if importar {
+            // Importação diferida: os triggers voltam no último passo, junto
+            // com a reindexação única do FTS.
+            if fts && conn.execute_batch(DROPAR_TRIGGERS_FTS_SQL).is_err() {
+                fts = false;
+            }
+            fts_pendente = fts;
         } else if fts {
             // Banco migrado de versão antiga: reindexa só se o índice estiver
             // vazio (a presença de "Deus" serve de sentinela).
@@ -296,6 +388,9 @@ impl SqliteBibliaService {
             if indexado == 0 {
                 popular_fts(&conn)?;
             }
+            // Uma importação diferida interrompida pode ter deixado os
+            // triggers removidos; `IF NOT EXISTS` torna isto inofensivo.
+            conn.execute_batch(FTS_TRIGGERS_SQL)?;
         }
 
         let versao: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -307,11 +402,102 @@ impl SqliteBibliaService {
         // mínimo. `synchronous=NORMAL` (acima) permanece inalterado.
         checkpoint_wal(&conn)?;
 
-        Ok(Self {
-            conn,
-            fts,
-            ultimo_registrado: Cell::new(None),
-        })
+        let (importacao, estado) = if importar && !importar_tudo {
+            let mut importacao = Importacao::do_seed()?;
+            importacao.fts_pendente = fts_pendente;
+            let estado = EstadoImportacao::EmAndamento {
+                atual: 0,
+                total: importacao.total(),
+            };
+            (Some(importacao), estado)
+        } else {
+            (None, EstadoImportacao::Concluido)
+        };
+
+        Ok((
+            Self {
+                conn,
+                fts,
+                ultimo_registrado: Cell::new(None),
+                importacao,
+            },
+            estado,
+        ))
+    }
+
+    /// Importa o próximo livro do seed (capítulos + versículos) e devolve o
+    /// progresso. Chamado uma vez por frame pelo App (#41).
+    ///
+    /// No último livro o FTS é populado uma única vez, os triggers são
+    /// restabelecidos e o WAL sofre `TRUNCATE`. Depois de concluído, chamadas
+    /// adicionais são inofensivas e devolvem `Concluido`.
+    pub fn passo_importacao(&mut self) -> Result<EstadoImportacao> {
+        let Some(estado) = self.importacao.as_mut() else {
+            return Ok(EstadoImportacao::Concluido);
+        };
+        let total = estado.total();
+        let indice = estado.proximo;
+        if indice >= total {
+            return Ok(EstadoImportacao::Concluido);
+        }
+
+        let livro = &estado.livros[indice];
+        let capitulos = &estado.capitulos[indice];
+        let versiculos = &estado.versiculos[indice];
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO livros (id, nome, abreviacao, testamento, ordem, capitulos_total) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    livro.id,
+                    livro.nome.as_str(),
+                    livro.abreviacao.as_str(),
+                    livro.testamento.as_str(),
+                    livro.ordem,
+                    livro.capitulos_total
+                ],
+            )?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO capitulos (livro_id, numero, versiculos_total) \
+                     VALUES (?1, ?2, ?3)",
+                )?;
+                for capitulo in capitulos {
+                    stmt.execute(params![
+                        capitulo.livro_id,
+                        capitulo.numero,
+                        capitulo.versiculos_total
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO versiculos (id, livro_id, capitulo, numero, texto) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                inserir_versiculos(&mut stmt, versiculos)?;
+            }
+            tx.commit()?;
+        }
+
+        estado.proximo += 1;
+        let atual = estado.proximo;
+        let fts_pendente = estado.fts_pendente;
+        if atual < total {
+            return Ok(EstadoImportacao::EmAndamento { atual, total });
+        }
+
+        // Último livro: uma única reindexação e restabelecimento dos triggers.
+        if fts_pendente && self.fts {
+            popular_fts(&self.conn)?;
+            if self.conn.execute_batch(FTS_TRIGGERS_SQL).is_err() {
+                self.fts = false;
+            }
+        }
+        checkpoint_wal(&self.conn)?;
+        self.importacao = None;
+        Ok(EstadoImportacao::Concluido)
     }
 
     pub fn livros(&self) -> Result<Vec<Livro>> {
@@ -643,6 +829,38 @@ impl SqliteBibliaService {
             })
         })?;
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Remove um capítulo do histórico de leitura pelo id (#30).
+    pub fn remover_historico(&self, id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM historico_leitura WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove um versículo visitado pelo id (#30).
+    pub fn remover_historico_versiculo(&self, id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM historico_versiculos WHERE id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        if self.ultimo_registrado.get() == Some(id) {
+            self.ultimo_registrado.set(None);
+        }
+        Ok(())
+    }
+
+    /// Limpa os dois históricos sem tocar em favoritos/anotações (#30).
+    pub fn limpar_historico(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM historico_leitura", [])?;
+        tx.execute("DELETE FROM historico_versiculos", [])?;
+        tx.commit()?;
+        self.ultimo_registrado.set(None);
+        Ok(())
     }
 
     /// Busca por referência (ex.: `Gn 5,2`, `Gênesis capítulo 5 versículo 2`).
@@ -995,6 +1213,33 @@ impl SqliteBibliaService {
         )
     }
 
+    /// Exporta um capítulo inteiro em PDF, com linhas `N — texto` (#41/#31).
+    pub fn exportar_capitulo_pdf(
+        &self,
+        livro_id: i64,
+        capitulo: i32,
+        caminho: &Path,
+    ) -> Result<()> {
+        let nome: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT nome FROM livros WHERE id = ?1",
+                params![livro_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let titulo = match nome {
+            Some(nome) => format!("{nome} {capitulo}"),
+            None => format!("Biblia Sagrada - capitulo {capitulo}"),
+        };
+        let linhas: Vec<String> = self
+            .versiculos(livro_id, capitulo)?
+            .iter()
+            .map(|v| format!("{} — {}", v.numero, v.texto))
+            .collect();
+        crate::data::export::escrever_pdf(caminho, &titulo, &linhas)
+    }
+
     /// Copia o banco para `backups/` com rotação de 7 arquivos (#31).
     /// Retorna `None` quando o banco é em memória. Quem decide se o backup
     /// automático está ligado é o chamador (`BibliaApp`), via configurações.
@@ -1184,6 +1429,16 @@ impl SqliteBibliaService {
 
 // ---------------------------------------------------------------------------
 // Auxiliares
+
+/// Diretório/`biblia.db` padrão, compartilhado por `open()` e
+/// `abrir_com_progresso()` para não duplicar a lógica de inicialização.
+fn caminho_padrao() -> Result<PathBuf> {
+    let diretorio = dirs::data_local_dir()
+        .ok_or_else(|| BibliaError::Outro("diretório local de dados indisponível".into()))?
+        .join("biblia-sagrada");
+    std::fs::create_dir_all(&diretorio)?;
+    Ok(diretorio.join("biblia.db"))
+}
 
 /// Escolhe um livro (índice 0..n_livros) para cada dia do ano. Distribuir
 /// primeiro entre os livros garante que os 66 sejam visitados ao longo do ano;
@@ -2058,5 +2313,161 @@ mod testes {
         // o importante é não falhar.
         let _ = s.fazer_backup_automatico().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn abrir_com_progresso_importa_66_livros() {
+        let caminho = caminho_temp("progresso.db");
+        let (mut s, estado) = SqliteBibliaService::abrir_path_com_progresso(&caminho).unwrap();
+        assert_eq!(
+            estado,
+            EstadoImportacao::EmAndamento {
+                atual: 0,
+                total: 66
+            }
+        );
+        assert_eq!(s.estatisticas().unwrap().total_versiculos, 0);
+        assert!(s.livros().unwrap().is_empty());
+        // Schema, FTS, índices e configurações já existem antes do primeiro passo.
+        assert_eq!(
+            s.configuracoes().unwrap().versao_biblia,
+            "King James em Português"
+        );
+        let fts: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type='table' AND name='versiculos_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts, 1);
+
+        for passo in 1..=65 {
+            assert_eq!(
+                s.passo_importacao().unwrap(),
+                EstadoImportacao::EmAndamento {
+                    atual: passo,
+                    total: 66
+                }
+            );
+        }
+        // O último passo conclui a importação (e é idempotente depois disso).
+        assert_eq!(s.passo_importacao().unwrap(), EstadoImportacao::Concluido);
+        assert_eq!(s.passo_importacao().unwrap(), EstadoImportacao::Concluido);
+
+        let stats = s.estatisticas().unwrap();
+        assert_eq!(stats.total_livros, 66);
+        assert_eq!(stats.total_versiculos, 31_102);
+        let capitulos: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM capitulos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(capitulos, 1_189);
+        assert!(!s.buscar("Deus", None, None, false).unwrap().is_empty());
+        let triggers: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' \
+                 AND name LIKE 'versiculos_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if s.fts {
+            assert_eq!(triggers, 3);
+        }
+        let wal = std::path::PathBuf::from(format!("{}-wal", caminho.display()));
+        let tamanho_wal = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert!(tamanho_wal < 64 * 1024, "WAL ficou com {tamanho_wal} bytes");
+
+        drop(s);
+        let (reaberto, estado) = SqliteBibliaService::abrir_path_com_progresso(&caminho).unwrap();
+        assert_eq!(estado, EstadoImportacao::Concluido);
+        assert_eq!(reaberto.estatisticas().unwrap().total_versiculos, 31_102);
+        drop(reaberto);
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn passo_importacao_idempotente() {
+        let mut s = servico(); // open(): importação síncrona já concluída
+        let alteracoes = s.conn.total_changes();
+        for _ in 0..3 {
+            assert_eq!(s.passo_importacao().unwrap(), EstadoImportacao::Concluido);
+        }
+        assert_eq!(s.conn.total_changes(), alteracoes);
+        assert_eq!(s.estatisticas().unwrap().total_versiculos, 31_102);
+
+        // O mesmo vale para a importação diferida após o último passo.
+        let caminho = caminho_temp("idempotente.db");
+        let (mut s, estado) = SqliteBibliaService::abrir_path_com_progresso(&caminho).unwrap();
+        assert_eq!(
+            estado,
+            EstadoImportacao::EmAndamento {
+                atual: 0,
+                total: 66
+            }
+        );
+        for _ in 0..66 {
+            let _ = s.passo_importacao().unwrap();
+        }
+        let alteracoes = s.conn.total_changes();
+        for _ in 0..3 {
+            assert_eq!(s.passo_importacao().unwrap(), EstadoImportacao::Concluido);
+        }
+        assert_eq!(s.conn.total_changes(), alteracoes);
+        assert_eq!(s.estatisticas().unwrap().total_versiculos, 31_102);
+        drop(s);
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn crud_historico() {
+        let s = servico();
+        s.toggle_favorito(1).unwrap();
+        s.salvar_anotacao(1, "Estudo", "Anotação").unwrap();
+        s.registrar_historico(1, 1).unwrap();
+        s.registrar_historico(40, 3).unwrap();
+        s.registrar_versiculo(7).unwrap();
+        s.registrar_versiculo(8).unwrap();
+
+        let historico = s.historico().unwrap();
+        assert_eq!(historico.len(), 2);
+        let removido = historico[0].id;
+        s.remover_historico(removido).unwrap();
+        let historico = s.historico().unwrap();
+        assert_eq!(historico.len(), 1);
+        assert!(historico.iter().all(|h| h.id != removido));
+
+        let versiculos = s.historico_versiculos().unwrap();
+        assert_eq!(versiculos.len(), 2);
+        let removido_versiculo = versiculos[0].id;
+        s.remover_historico_versiculo(removido_versiculo).unwrap();
+        let versiculos = s.historico_versiculos().unwrap();
+        assert_eq!(versiculos.len(), 1);
+        assert!(versiculos.iter().all(|v| v.id != removido_versiculo));
+
+        s.limpar_historico().unwrap();
+        assert!(s.historico().unwrap().is_empty());
+        assert!(s.historico_versiculos().unwrap().is_empty());
+        // Favoritos e anotações não são apagados.
+        assert_eq!(s.favoritos().unwrap().len(), 1);
+        assert_eq!(s.anotacoes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exportar_capitulo_em_pdf() {
+        let s = servico();
+        let caminho = caminho_temp("capitulo.pdf");
+        s.exportar_capitulo_pdf(1, 1, &caminho).unwrap();
+
+        let bytes = std::fs::read(&caminho).unwrap();
+        assert!(bytes.starts_with(b"%PDF"), "cabeçalho PDF ausente");
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        let conteudo = String::from_utf8_lossy(&bytes);
+        assert!(conteudo.contains("No princ"), "texto do capítulo ausente");
+        remover_temp(&caminho);
     }
 }

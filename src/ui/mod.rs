@@ -8,6 +8,10 @@ pub mod biblia;
 pub mod busca;
 pub mod configuracoes;
 pub mod favoritos;
+pub mod historico;
 pub mod inicio;
 pub mod overlays;
 pub mod sidebar;
+
+#[cfg(test)]
+mod testes;

@@ -12,6 +12,12 @@ use app::BibliaApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // #38/#42: um menu nativo (`muda`) exigiria substituir o event loop do
+    // eframe: `CreationContext::raw_window_handle` é `pub(crate)` na 0.31 e
+    // anexar menus ao handle bruto exige `unsafe` (proibido neste crate).
+    // A barra egui, o menu Arquivo/Navegação e os aceleradores de plataforma
+    // (Ctrl+N, Ctrl+F, Ctrl+Shift+A, Ctrl+Shift+T, F11, Ctrl+Q) ficam em
+    // `BibliaApp`; a tela cheia usa `ViewportCommand::Fullscreen`.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Bíblia Sagrada")
