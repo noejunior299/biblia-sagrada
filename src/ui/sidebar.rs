@@ -52,6 +52,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ("Buscar", Pagina::Busca),
         ("Favoritos", Pagina::Favoritos),
         ("Anotações", Pagina::Anotacoes),
+        ("Histórico", Pagina::Historico),
         ("Configurações", Pagina::Configuracoes),
     ] {
         let ativo = std::mem::discriminant(&app.pagina) == std::mem::discriminant(&pagina);

@@ -29,6 +29,17 @@ pub fn buscar_por_referencia(&self, termo: &str) -> Result<Vec<ResultadoBusca>>;
 - `historico_versiculos`: 20 acessos mais recentes, com join em `versiculos` e `livros`.
 - `buscar_por_referencia`: até 10 resultados, ordem canônica (`l.ordem, v.capitulo, v.numero`). Não exige FTS5 e não lança erro para termo inválido — devolve `Vec::new()`.
 
+Manutenção do histórico na página dedicada (#30):
+
+```rust
+pub fn remover_historico(&self, id: i64) -> Result<()>;
+pub fn remover_historico_versiculo(&self, id: i64) -> Result<()>;
+pub fn limpar_historico(&self) -> Result<()>;
+```
+
+Cada método usa uma transação única. `limpar_historico` apaga apenas
+`historico_leitura` e `historico_versiculos`: favoritos e anotações intactos.
+
 ## Formatos aceitos pelo parser
 
 Case-insensitive, sem acento, com ou sem pontuação e espaços extras. Exemplos:

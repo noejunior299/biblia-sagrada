@@ -183,6 +183,17 @@ impl Default for Configuracoes {
     }
 }
 
+/// Estado da importação inicial do KJA (issues #41/#28).
+///
+/// `EmAndamento { atual, total }` conta os livros já importados (0..=66); o
+/// App chama `SqliteBibliaService::passo_importacao()` uma vez por frame até
+/// receber `Concluido`, sem bloquear a janela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoImportacao {
+    Concluido,
+    EmAndamento { atual: usize, total: usize },
+}
+
 pub type Result<T> = std::result::Result<T, BibliaError>;
 
 #[derive(Debug, thiserror::Error)]

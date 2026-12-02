@@ -262,6 +262,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         if ui.button("Ver favoritos").clicked() {
             app.navegar(Pagina::Favoritos);
         }
+        if ui.button("Ver histórico").clicked() {
+            app.navegar(Pagina::Historico);
+        }
         if ui.button("Nova anotação").clicked() {
             match versiculo_para_anotacao(app) {
                 Some(id) => app.editar_anotacao(id, None),

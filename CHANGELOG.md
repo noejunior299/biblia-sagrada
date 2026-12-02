@@ -4,12 +4,58 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
-## [1.3.0] — 2026-11-30 (em integração)
+## [1.4.0] — 2026-12-01 (em integração, próxima release)
 
-> Versão planejada para a próxima release. O escopo vem do contrato de
-> integração `docs/all-issues-contract.md` (issues #18–#44) e ainda depende da
-> validação final do coordenador (`fmt`, `clippy`, `test`, `deb`, `rpm`).
-> Nenhuma tag ou release foi criada por este agente.
+> Escopo do contrato `docs/final-seven-contract.md` (issues #28, #29, #30,
+> #32, #38, #41 e #42). Nenhuma tag ou release foi criada por este agente.
+> Itens marcados como **parcial** têm limitações documentadas abaixo.
+
+### Interface, testes e dados
+
+- CI do GitHub Actions em `push`/`pull_request` com `fmt`, `clippy`, `test`,
+  `deb` e `rpm`, ampliada nesta rodada com `appimage`, `windows` e `macos`.
+  Artefatos são apenas publicados como artefatos de CI (#28).
+- Harness de UI sem dependência externa obrigatória, cobrindo Início, Bíblia,
+  Busca, Configurações e Histórico (#28).
+- Página de histórico completa: capítulos e versículos visitados, busca local,
+  ordenação, remoção individual e “Limpar histórico” com confirmação (#30).
+- “King James em Português (KJA)” exibida como tradução ativa e seletor das
+  demais traduções desabilitado com explicação; aviso do versículo do dia ao
+  abrir. **Parcial:** notificação nativa do SO segue pendente (#32).
+- Menu egui com Arquivo, Editar, Visualizar, Navegação, Janela e Ajuda, todos
+  com handlers e aceleradores de plataforma. **Parcial:** menu **nativo**
+  (`muda`/serviços do macOS) não foi integrado — `eframe::CreationContext`
+  expõe apenas `pub(crate) raw_window_handle`, e reescrever o event loop está
+  fora do escopo (#38).
+- Primeira execução não bloqueia a janela: importação em lote da KJA, FTS
+  reconstruído uma vez, `wal_checkpoint(TRUNCATE)` ao final e overlay com
+  progresso “Preparando a Bíblia… N/66” (#41).
+- Tela cheia (`F11`), modo foco (`Esc`), impressão de capítulo em PDF e
+  compartilhamento de versículo com referência + texto, com fallback para
+  área de transferência. **Parcial:** diálogo de impressão e compartilhamento
+  nativos do SO seguem pendentes (#42).
+
+### Build, empacotamento e documentação
+
+- Novo script `scripts/make-appimage.sh`: compila em release, monta o AppDir
+  com `.desktop` e ícone 256 px, baixa o `appimagetool-x86_64.AppImage` e gera
+  `biblia-sagrada-1.4.0-x86_64.AppImage`. Detecta a ausência de FUSE e usa
+  `--appimage-extract-and-run` (#29).
+- Jobs `appimage`, `windows` (ZIP com `.exe`, ícones e `.desktop`) e `macos`
+  (`.app` com `Info.plist`/ícone e `.dmg` via `hdiutil`) no CI, sem publicação
+  automática. macOS exige runner macOS; cross-compilação no Linux não é
+  possível (#29).
+- `docs/packaging-roadmap.md` e `docs/release.md` refletem os artefatos reais
+  e a versão 1.4.0; `.desktop` (assets e RPM) mantém `Version=1.0` e passa a
+  declarar `X-AppVersion=1.4.0` (#29).
+- Flatpak, instalador Windows (`.msi`) e assinatura/notarização macOS seguem
+  como pendências do roadmap (#29).
+
+## [1.3.0] — 2026-11-30
+
+> Escopo do contrato de integração `docs/all-issues-contract.md`
+> (issues #18–#44). Release publicada pelo coordenador com `.deb`, `.rpm`
+> binário e SRPM. Nenhuma tag ou release foi criada por este agente.
 
 ### Interface e leitura
 
@@ -108,6 +154,7 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Pacote `biblia-sagrada_1.0.0_amd64.deb` publicado na GitHub Release cujo
   título é `# 📢 Version 1.1.0 - Release Notes`.
 
+[1.4.0]: https://github.com/noejunior299/biblia-sagrada/compare/1.3.0...1.4.0
 [1.3.0]: https://github.com/noejunior299/biblia-sagrada/compare/1.2.1...1.3.0
 [1.2.1]: https://github.com/noejunior299/biblia-sagrada/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/noejunior299/biblia-sagrada/compare/1.0.0...1.2.0

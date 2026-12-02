@@ -28,6 +28,7 @@ Não há Node.js, Electron, navegador embutido, IPC nem serviços externos. As d
 - **Favoritos** — marcar versículos durante a leitura ou busca, filtrar, ordenar, copiar e remover (`Ctrl+D`).
 - **Anotações** — criar, editar e remover reflexões vinculadas a versículos; busca e ordenação locais.
 - **Início** — versículo do dia, retomada da leitura, histórico de capítulos e de **versículos visitados diretamente** (por referência, busca, favoritos ou anotações), com acesso rápido a cada um.
+- **Histórico** — tela própria com capítulos e versículos visitados, busca, ordenação, remover item individual e limpar tudo com confirmação.
 - **Menu e atalhos** — barra de menus com Arquivo, Editar, Visualizar, Navegação e Ajuda; `Ctrl+K` busca, `Ctrl+G` ir para referência, `Ctrl+=/-/0` fonte, `Ctrl+Shift+T` tema, `F11` tela cheia, `←/→` capítulo, `F`/`N` favorito/anotação.
 - **Dados** — exportação em JSON, TXT ou PDF, importação validada, backup automático do banco com rotação de 7 arquivos e aviso do versículo do dia ao abrir.
 - **Configurações** — aparência, tipografia e dados aplicados imediatamente, sem botão "Salvar".
@@ -79,6 +80,8 @@ cargo install cargo-deb cargo-rpm
 cargo deb          # gera .deb em target/debian/
 cargo rpm build    # gera .rpm em target/release/rpmbuild/RPMS/x86_64/
 ```
+
+AppImage: `scripts/make-appimage.sh`. Windows (.zip) e macOS (.app/.dmg) são gerados pelo CI no GitHub Actions; veja [`docs/packaging-roadmap.md`](./docs/packaging-roadmap.md).
 
 O passo a passo completo, incluindo a versão da release e os comandos de publicação, está em [`docs/release.md`](./docs/release.md).
 

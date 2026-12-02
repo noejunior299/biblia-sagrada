@@ -1,13 +1,21 @@
 //! Estado global e comportamentos do aplicativo.
 
 use crate::data::models::{
-    BibliaError, Configuracoes, FamiliaFonte, ResultadoBusca, TamanhoFonte, Tema,
+    BibliaError, Configuracoes, EstadoImportacao, FamiliaFonte, ResultadoBusca, TamanhoFonte, Tema,
 };
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
 use eframe::egui;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// Converte o estado da importação no par `(atual, total)` usado pelo overlay.
+fn progresso_de(estado: &EstadoImportacao) -> Option<(usize, usize)> {
+    match estado {
+        EstadoImportacao::EmAndamento { atual, total } => Some((*atual, *total)),
+        EstadoImportacao::Concluido => None,
+    }
+}
 
 /// Caminho usado para avisar o usuário onde o banco deveria estar.
 fn caminho_banco() -> String {
@@ -111,6 +119,8 @@ pub enum Pagina {
     Favoritos,
     Anotacoes,
     Configuracoes,
+    /// Histórico de capítulos e versículos visitados (#30).
+    Historico,
 }
 
 impl Pagina {
@@ -122,6 +132,7 @@ impl Pagina {
             "favoritos" | "favorites" => Some(Self::Favoritos),
             "anotacoes" | "anotações" | "notes" => Some(Self::Anotacoes),
             "configuracoes" | "configurações" | "settings" => Some(Self::Configuracoes),
+            "historico" | "histórico" | "history" => Some(Self::Historico),
             _ => None,
         }
     }
@@ -134,6 +145,7 @@ impl Pagina {
             Self::Favoritos => "Favoritos",
             Self::Anotacoes => "Anotações",
             Self::Configuracoes => "Configurações",
+            Self::Historico => "Histórico",
         }
     }
 }
@@ -185,6 +197,12 @@ pub struct BibliaApp {
     pub referencia_termo: String,
     /// Leitura sem barra lateral nem ações (#42).
     pub modo_foco: bool,
+    /// `(livros importados, total de livros)` enquanto a primeira importação
+    /// do KJA acontece em segundo plano (#41). `None` = banco pronto.
+    pub progresso_importacao: Option<(usize, usize)>,
+    /// Ações que dependem de versículos e só rodam depois da importação (#41).
+    pos_importacao_backup: bool,
+    pos_importacao_notificar: bool,
     /// Resultado efetivo da detecção do tema do SO quando `tema == Sistema`.
     tema_sistema_efetivo: Tema,
     ultima_verificacao_tema: Option<Instant>,
@@ -195,27 +213,32 @@ impl BibliaApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, BibliaError> {
         theme::install_fonts(&cc.egui_ctx);
 
-        // #19: abrir o banco nunca deve impedir a criação da janela.
-        let (db, erro_inicial) = match SqliteBibliaService::open() {
-            Ok(db) => (db, None),
+        // #19/#41: abrir o banco nunca deve impedir a criação da janela.
+        // `abrir_com_progresso` cria o esquema sem importar os 31.102 versículos;
+        // a importação acontece um livro por frame em `update`.
+        let (db, estado_importacao, erro_inicial) = match SqliteBibliaService::abrir_com_progresso()
+        {
+            Ok((db, estado)) => (db, estado, None),
             Err(erro) => {
                 let mensagem = mensagem_erro_banco(&erro);
                 match SqliteBibliaService::open_in_memory() {
-                    Ok(db) => (db, Some(mensagem)),
+                    Ok(db) => (db, EstadoImportacao::Concluido, Some(mensagem)),
                     Err(segundo_erro) => {
                         return Err(BibliaError::Outro(format!(
-                            "{mensagem}\n\nTambém não foi possível iniciar o banco temporário: {segundo_erro}"
-                        )));
+                                "{mensagem}\n\nTambém não foi possível iniciar o banco temporário: {segundo_erro}"
+                            )));
                     }
                 }
             }
         };
 
         let cfg: Configuracoes = db.configuracoes().unwrap_or_default();
+        let progresso_importacao = progresso_de(&estado_importacao);
+        let importacao_pendente = progresso_importacao.is_some();
         let livros = db.livros().unwrap_or_default();
         let historico = db.historico().unwrap_or_default();
         let tema_sistema_efetivo = detectar_tema_sistema();
-        let status = if erro_inicial.is_none() {
+        let status = if erro_inicial.is_none() && !importacao_pendente {
             Some(("Banco pronto".to_owned(), Instant::now()))
         } else {
             None
@@ -256,15 +279,22 @@ impl BibliaApp {
             dialogo_referencia: false,
             referencia_termo: String::new(),
             modo_foco: false,
+            progresso_importacao,
+            pos_importacao_backup: importacao_pendente && cfg.backup_automatico,
+            pos_importacao_notificar: importacao_pendente && cfg.notificacao_versiculo_dia,
             tema_sistema_efetivo,
             ultima_verificacao_tema: Some(Instant::now()),
             ctx: cc.egui_ctx.clone(),
         };
 
-        if let Some(ultimo) = historico.first() {
-            if let Some(idx) = app.livros.iter().position(|l| l.id == ultimo.livro_id) {
-                app.livro_idx = idx;
-                app.capitulo = ultimo.capitulo.max(1);
+        // Sem importação pendente, restaura a última leitura normalmente.
+        // Com importação, isso acontece em `finalizar_importacao()` (#41).
+        if !importacao_pendente {
+            if let Some(ultimo) = historico.first() {
+                if let Some(idx) = app.livros.iter().position(|l| l.id == ultimo.livro_id) {
+                    app.livro_idx = idx;
+                    app.capitulo = ultimo.capitulo.max(1);
+                }
             }
         }
 
@@ -277,22 +307,14 @@ impl BibliaApp {
             app.familia_fonte,
         );
 
-        // Backup automático e aviso do versículo do dia (#31/#32).
-        if cfg.backup_automatico {
-            match app.db.fazer_backup_automatico() {
-                Ok(Some(caminho)) => {
-                    app.set_status(format!("Backup automático em {}", caminho.display()))
-                }
-                Ok(None) => {}
-                Err(_) => app.set_status("Não foi possível criar o backup automático."),
+        // Backup automático e aviso do versículo do dia (#31/#32). Num banco
+        // vazio ambos ficam adiados para o fim da importação (#41).
+        if !importacao_pendente {
+            if cfg.backup_automatico {
+                app.fazer_backup();
             }
-        }
-        if cfg.notificacao_versiculo_dia {
-            if let Ok(Some((versiculo, nome))) = app.db.versiculo_dia() {
-                let referencia =
-                    crate::util::referencia(&nome, versiculo.capitulo, versiculo.numero);
-                let trecho = crate::util::truncar(&versiculo.texto, 90);
-                app.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
+            if cfg.notificacao_versiculo_dia {
+                app.notificar_versiculo_dia();
             }
         }
 
@@ -319,6 +341,104 @@ impl BibliaApp {
         }
 
         Ok(app)
+    }
+
+    /// Backup automático adiado ou imediato (#31).
+    fn fazer_backup(&mut self) {
+        match self.db.fazer_backup_automatico() {
+            Ok(Some(caminho)) => {
+                self.set_status(format!("Backup automático em {}", caminho.display()))
+            }
+            Ok(None) => {}
+            Err(_) => self.set_status("Não foi possível criar o backup automático."),
+        }
+    }
+
+    /// Aviso in-app + notificação nativa do versículo do dia (#32).
+    ///
+    /// A notificação é best-effort: em ambiente headless ou sem permissão o
+    /// erro é silenciado e o status in-app continua disponível.
+    fn notificar_versiculo_dia(&mut self) {
+        if let Ok(Some((versiculo, nome))) = self.db.versiculo_dia() {
+            let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
+            let trecho = util::truncar(&versiculo.texto, 90);
+            self.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
+            let texto = format!("{referencia} — {trecho}");
+            let _ = notify_rust::Notification::new()
+                .summary("Versículo do dia")
+                .body(&texto)
+                .show();
+        }
+    }
+
+    /// Executa UM passo da importação por frame, sem bloquear a janela (#41).
+    fn avancar_importacao(&mut self, ctx: &egui::Context) {
+        if self.progresso_importacao.is_none() {
+            return;
+        }
+        match self.db.passo_importacao() {
+            Ok(EstadoImportacao::EmAndamento { atual, total }) => {
+                self.progresso_importacao = Some((atual, total));
+            }
+            Ok(EstadoImportacao::Concluido) => {
+                self.progresso_importacao = None;
+                self.finalizar_importacao();
+            }
+            Err(erro) => {
+                self.progresso_importacao = None;
+                self.pos_importacao_backup = false;
+                self.pos_importacao_notificar = false;
+                self.erro_inicial = Some(mensagem_erro_banco(&erro));
+                self.set_status("Não foi possível concluir a importação da Bíblia.");
+            }
+        }
+        // A janela permanece responsiva enquanto os lotes são importados.
+        ctx.request_repaint();
+    }
+
+    /// Carrega livros/capítulo e dispara as ações pendentes ao terminar (#41).
+    fn finalizar_importacao(&mut self) {
+        self.livros = self.db.livros().unwrap_or_default();
+        if let Some(ultimo) = self.db.historico().unwrap_or_default().first() {
+            if let Some(idx) = self.livros.iter().position(|l| l.id == ultimo.livro_id) {
+                self.livro_idx = idx;
+                self.capitulo = ultimo.capitulo.max(1);
+            }
+        }
+        self.carregar_capitulo();
+        self.recarregar_colecoes();
+        self.set_status("Banco pronto");
+        if self.pos_importacao_backup {
+            self.fazer_backup();
+        }
+        if self.pos_importacao_notificar {
+            self.notificar_versiculo_dia();
+        }
+        self.pos_importacao_backup = false;
+        self.pos_importacao_notificar = false;
+    }
+
+    /// Overlay modal com a fração importada; a janela continua desenhando (#41).
+    fn overlay_importacao(&self, ctx: &egui::Context) {
+        let Some((atual, total)) = self.progresso_importacao else {
+            return;
+        };
+        let total = total.max(1);
+        let fracao = (atual.min(total) as f32 / total as f32).clamp(0.0, 1.0);
+        egui::containers::Modal::new(egui::Id::new("importacao-biblia")).show(ctx, |ui| {
+            ui.set_min_width(360.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Preparando a Bíblia… {}/{}",
+                    atual.min(total),
+                    total
+                ))
+                .size(19.0)
+                .strong(),
+            );
+            ui.add_space(12.0);
+            ui.add(egui::ProgressBar::new(fracao).show_percentage());
+        });
     }
 
     fn semear_demo(&mut self) {
@@ -589,6 +709,92 @@ impl BibliaApp {
         }
     }
 
+    /// Abre arquivo ou URL com o aplicativo padrão do sistema (#42).
+    fn abrir_externo(destino: &str) -> std::io::Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            // O título vazio é necessário para que `start` trate caminhos com
+            // espaços como destino em vez de como título da janela.
+            std::process::Command::new("cmd")
+                .args(["/c", "start", "", destino])
+                .spawn()?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open").arg(destino).spawn()?;
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(destino)
+                .spawn()?;
+        }
+        Ok(())
+    }
+
+    /// Codificação mínima de percentuais para o corpo de um `mailto:` (#42).
+    fn escapar_url(texto: &str) -> String {
+        let mut resultado = String::with_capacity(texto.len());
+        for byte in texto.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    resultado.push(byte as char)
+                }
+                b' ' => resultado.push_str("%20"),
+                b'\n' => resultado.push_str("%0A"),
+                b'\r' => resultado.push_str("%0D"),
+                _ => resultado.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        resultado
+    }
+
+    /// Gera o PDF A4 do capítulo atual e o abre no leitor/impressor do SO (#42).
+    pub fn imprimir_capitulo(&mut self) {
+        let Some(livro) = self.livro_atual().cloned() else {
+            self.set_status("Abra um capítulo antes de imprimir.");
+            return;
+        };
+        let capitulo = self.capitulo.max(1);
+        let caminho =
+            std::env::temp_dir().join(format!("biblia-sagrada-{}-{}.pdf", livro.id, capitulo));
+        match self.db.exportar_capitulo_pdf(livro.id, capitulo, &caminho) {
+            Ok(()) => match Self::abrir_externo(&caminho.to_string_lossy()) {
+                Ok(()) => self.set_status(format!(
+                    "Capítulo enviado para impressão: {}",
+                    caminho.display()
+                )),
+                Err(_) => self.set_status(format!(
+                    "PDF do capítulo em {} — abra manualmente.",
+                    caminho.display()
+                )),
+            },
+            Err(_) => self.set_status("Não foi possível gerar o PDF do capítulo."),
+        }
+    }
+
+    /// Copia texto + referência e abre as opções de compartilhamento (#42).
+    pub fn compartilhar_versiculo(&mut self, versiculo_id: i64) {
+        let corpo = match self.db.versiculo(versiculo_id) {
+            Ok(Some((v, nome))) => {
+                let referencia = util::referencia(&nome, v.capitulo, v.numero);
+                format!("{}\n\n{}", v.texto, referencia)
+            }
+            _ => {
+                self.set_status("Não foi possível compartilhar este versículo.");
+                return;
+            }
+        };
+        match arboard::Clipboard::new().and_then(|mut c| c.set_text(corpo.clone())) {
+            Ok(()) => self.set_status("Versículo copiado para compartilhar"),
+            Err(_) => self.set_status("Não foi possível copiar o versículo."),
+        }
+        // Melhor esforço: se não houver cliente de e-mail, o texto já está
+        // na área de transferência e o status acima permanece válido.
+        let url = format!("mailto:?body={}", Self::escapar_url(&corpo));
+        let _ = Self::abrir_externo(&url);
+    }
+
     pub fn editar_anotacao(&mut self, versiculo_id: i64, id: Option<i64>) {
         let existente = if let Some(id) = id {
             self.db
@@ -772,8 +978,8 @@ impl BibliaApp {
 
     /// Tentativa de recuperação do banco a partir do overlay de erro (#19).
     fn tentar_reabrir_banco(&mut self) {
-        match SqliteBibliaService::open() {
-            Ok(db) => {
+        match SqliteBibliaService::abrir_com_progresso() {
+            Ok((db, estado)) => {
                 let cfg = db.configuracoes().unwrap_or_default();
                 let livros = db.livros().unwrap_or_default();
                 self.db = db;
@@ -790,10 +996,22 @@ impl BibliaApp {
                     self.ultima_verificacao_tema = Some(Instant::now());
                 }
                 self.erro_inicial = None;
+                self.progresso_importacao = progresso_de(&estado);
+                let pendente = self.progresso_importacao.is_some();
+                self.pos_importacao_backup = pendente && cfg.backup_automatico;
+                self.pos_importacao_notificar = pendente && cfg.notificacao_versiculo_dia;
                 self.carregar_capitulo();
                 self.recarregar_colecoes();
                 self.reapply_theme();
-                self.set_status("Banco pronto");
+                if !pendente {
+                    self.set_status("Banco pronto");
+                    if cfg.backup_automatico {
+                        self.fazer_backup();
+                    }
+                    if cfg.notificacao_versiculo_dia {
+                        self.notificar_versiculo_dia();
+                    }
+                }
             }
             Err(erro) => {
                 self.erro_inicial = Some(mensagem_erro_banco(&erro));
@@ -836,9 +1054,14 @@ impl BibliaApp {
 
     /// Barra de menus egui equivalente à nativa do legado (#38).
     ///
-    /// Uma barra nativa (`muda`) exigiria substituir o event loop do eframe;
-    /// esta barra usa `egui::menu::bar` e tem os mesmos comandos, atalhos e
-    /// handlers reais, funcionando em Linux, Windows e macOS.
+    /// Limitação #38 (menu **nativo**): no eframe 0.31 o handle bruto da janela
+    /// em `CreationContext` é `pub(crate)`. `eframe::Frame` implementa
+    /// `HasWindowHandle`, mas anexar um menu `muda` exige chamadas `unsafe`
+    /// específicas por plataforma — proibidas aqui por `unsafe_code = "forbid"` —
+    /// e efetivamente substituiria o event loop do eframe, fora do escopo.
+    /// Mantemos, portanto, a barra `egui::menu::bar` com handlers reais e os
+    /// aceleradores de plataforma já implementados em `atalhos()`: Ctrl+N,
+    /// Ctrl+F, Ctrl+Shift+A, Ctrl+Shift+T, F11 e Ctrl+Q.
     fn menu(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("barra-menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
@@ -873,6 +1096,19 @@ impl BibliaApp {
                                 "Não foi possível importar {}. Verifique se o arquivo existe e é válido.",
                                 caminho.display()
                             )),
+                        }
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Imprimir capítulo").clicked() {
+                        self.imprimir_capitulo();
+                        ui.close_menu();
+                    }
+                    if ui.button("Compartilhar versículo").clicked() {
+                        if let Some(id) = self.versiculo_atual_id() {
+                            self.compartilhar_versiculo(id);
+                        } else {
+                            self.set_status("Selecione um versículo para compartilhar.");
                         }
                         ui.close_menu();
                     }
@@ -939,6 +1175,7 @@ impl BibliaApp {
                         ("Favoritos", Pagina::Favoritos),
                         ("Anotações", Pagina::Anotacoes),
                         ("Configurações", Pagina::Configuracoes),
+                        ("Histórico", Pagina::Historico),
                     ] {
                         if ui.button(rotulo).clicked() {
                             self.navegar(pagina);
@@ -989,6 +1226,7 @@ impl BibliaApp {
             Pagina::Favoritos => "tela-favoritos".to_owned(),
             Pagina::Anotacoes => "tela-anotacoes".to_owned(),
             Pagina::Configuracoes => "tela-configuracoes".to_owned(),
+            Pagina::Historico => "tela-historico".to_owned(),
         }
     }
 
@@ -1113,12 +1351,76 @@ impl BibliaApp {
             }
         }
     }
+
+    /// App determinístico para o harness de UI (#28): banco em memória, tema
+    /// claro, página Início e nenhuma variável de ambiente de demonstração.
+    #[cfg(test)]
+    pub fn novo_para_teste(ctx: &egui::Context) -> Self {
+        let db = SqliteBibliaService::open_in_memory()
+            .expect("o banco em memória deve estar disponível nos testes");
+        let cfg = Configuracoes::default();
+        theme::install_fonts(ctx);
+        theme::apply(ctx, Tema::Claro, cfg.tamanho_fonte, cfg.familia_fonte);
+
+        let mut app = Self {
+            db,
+            pagina: Pagina::Inicio,
+            tema: Tema::Claro,
+            tamanho_fonte: cfg.tamanho_fonte,
+            familia_fonte: cfg.familia_fonte,
+            mostrar_numeros: cfg.mostrar_numeros,
+            livros: Vec::new(),
+            livro_idx: 0,
+            capitulo: 1,
+            versiculo_sel: None,
+            versiculos: Vec::new(),
+            favoritos_ids: Vec::new(),
+            busca_termo: String::new(),
+            busca_resultados: Vec::new(),
+            busca_livro: None,
+            busca_testamento: None,
+            busca_exata: false,
+            busca_executada: false,
+            busca_pendente: None,
+            favoritos: Vec::new(),
+            favoritos_termo: String::new(),
+            anotacoes: Vec::new(),
+            anotacoes_termo: String::new(),
+            editor: None,
+            seletor_livros: false,
+            status: None,
+            sobre: false,
+            atalhos: false,
+            erro_inicial: None,
+            foco_busca: false,
+            sidebar_recolhida: false,
+            dialogo_referencia: false,
+            referencia_termo: String::new(),
+            modo_foco: false,
+            progresso_importacao: None,
+            pos_importacao_backup: false,
+            pos_importacao_notificar: false,
+            tema_sistema_efetivo: Tema::Claro,
+            ultima_verificacao_tema: None,
+            ctx: ctx.clone(),
+        };
+        app.livros = app.db.livros().unwrap_or_default();
+        app.carregar_capitulo();
+        app.recarregar_colecoes();
+        app
+    }
 }
 
 impl eframe::App for BibliaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.atualizar_tema_sistema();
-        self.atalhos(ctx);
+        // #41: um passo por frame; os atalhos ficam suspensos durante a
+        // importação para que nenhuma ação do usuário interrompa o processo.
+        if self.progresso_importacao.is_some() {
+            self.avancar_importacao(ctx);
+        } else {
+            self.atalhos(ctx);
+        }
 
         if self
             .status
@@ -1168,10 +1470,15 @@ impl eframe::App for BibliaApp {
                     Pagina::Favoritos => ui::favoritos::ui(ui, self),
                     Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
                     Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
+                    Pagina::Historico => ui::historico::ui(ui, self),
                 });
         });
 
-        ui::overlays::ui(ctx, self);
+        if self.progresso_importacao.is_some() {
+            self.overlay_importacao(ctx);
+        } else {
+            ui::overlays::ui(ctx, self);
+        }
         if let Some(erro) = self.erro_inicial.clone() {
             self.overlay_erro(ctx, &erro);
         }
