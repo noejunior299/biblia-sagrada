@@ -188,6 +188,9 @@ pub struct BibliaApp {
     pub sobre: bool,
     pub atalhos: bool,
     pub erro_inicial: Option<String>,
+    /// Menu nativo da plataforma (#38); `active` indica ocultar o menu egui.
+    native_menu: crate::native_menu::NativeMenu,
+    native_menu_iniciado: bool,
     /// `Ctrl+K` pede ao campo de busca que assuma o foco (#21).
     pub foco_busca: bool,
     /// Barra lateral recolhida pelo usuário (#42).
@@ -274,6 +277,8 @@ impl BibliaApp {
             sobre: false,
             atalhos: false,
             erro_inicial,
+            native_menu: crate::native_menu::NativeMenu::new(),
+            native_menu_iniciado: false,
             foco_busca: false,
             sidebar_recolhida: false,
             dialogo_referencia: false,
@@ -1062,6 +1067,78 @@ impl BibliaApp {
     /// Mantemos, portanto, a barra `egui::menu::bar` com handlers reais e os
     /// aceleradores de plataforma já implementados em `atalhos()`: Ctrl+N,
     /// Ctrl+F, Ctrl+Shift+A, Ctrl+Shift+T, F11 e Ctrl+Q.
+    fn tratar_menu_nativo(&mut self, ctx: &egui::Context, evento: muda::MenuEvent) {
+        match evento.id.as_ref() {
+            "nova_anotacao" | "nav_anotacao" => {
+                if let Some(id) = self.versiculo_atual_id() {
+                    self.editar_anotacao(id, None);
+                } else {
+                    self.set_status("Abra um versículo antes de criar uma anotação.");
+                }
+            }
+            "imprimir" => self.imprimir_capitulo(),
+            "compartilhar" => {
+                if let Some(id) = self.versiculo_atual_id() {
+                    self.compartilhar_versiculo(id);
+                } else {
+                    self.set_status("Selecione um versículo para compartilhar.");
+                }
+            }
+            "exportar" => {
+                let caminho = caminho_exportacao();
+                match self.db.exportar(&caminho) {
+                    Ok(()) => self.set_status(format!("Exportado para {}", caminho.display())),
+                    Err(_) => self
+                        .set_status("Não foi possível exportar. Verifique a pasta de documentos."),
+                }
+            }
+            "importar" => {
+                let caminho = caminho_exportacao();
+                match self.db.importar(&caminho) {
+                    Ok(()) => {
+                        self.recarregar_colecoes();
+                        self.set_status(format!("Importado de {}", caminho.display()));
+                    }
+                    Err(_) => self.set_status(format!(
+                        "Não foi possível importar {}. Verifique se o arquivo existe e é válido.",
+                        caminho.display()
+                    )),
+                }
+            }
+            "sair" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "copiar" => {
+                if let Some(id) = self.versiculo_atual_id() {
+                    self.copiar(id);
+                } else {
+                    self.set_status("Selecione um versículo para copiar.");
+                }
+            }
+            "tema" => self.alternar_tema(),
+            "fonte_mais" => self.aumentar_fonte(),
+            "fonte_menos" => self.diminuir_fonte(),
+            "fonte_padrao" => self.set_tamanho(TamanhoFonte::Media),
+            "tela_cheia" => self.toggle_fullscreen(ctx),
+            "modo_foco" => self.toggle_foco(),
+            "sidebar" => self.toggle_sidebar(),
+            "inicio" => self.navegar(Pagina::Inicio),
+            "biblia" => self.navegar(Pagina::Biblia),
+            "busca" | "nav_busca" => self.abrir_busca(),
+            "favoritos" => self.navegar(Pagina::Favoritos),
+            "anotacoes" => self.navegar(Pagina::Anotacoes),
+            "historico" => self.navegar(Pagina::Historico),
+            "configuracoes" => self.navegar(Pagina::Configuracoes),
+            "referencia" => self.dialogo_referencia = true,
+            "versiculo_dia" => match self.db.versiculo_dia() {
+                Ok(Some((versiculo, _))) => self.abrir_versiculo(versiculo.id),
+                Ok(None) => self.set_status("Não há versículos disponíveis."),
+                Err(_) => self.set_status("Não foi possível consultar o versículo do dia."),
+            },
+            "atalhos" => self.atalhos = true,
+            "sobre" => self.sobre = true,
+            _ => {}
+        }
+    }
+
     fn menu(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("barra-menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
@@ -1392,6 +1469,8 @@ impl BibliaApp {
             sobre: false,
             atalhos: false,
             erro_inicial: None,
+            native_menu: crate::native_menu::NativeMenu::new(),
+            native_menu_iniciado: false,
             foco_busca: false,
             sidebar_recolhida: false,
             dialogo_referencia: false,
@@ -1412,7 +1491,7 @@ impl BibliaApp {
 }
 
 impl eframe::App for BibliaApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
         // importação para que nenhuma ação do usuário interrompa o processo.
@@ -1436,8 +1515,19 @@ impl eframe::App for BibliaApp {
             self.executar_busca();
         }
 
+        // Menu nativo (#38): inicializa uma vez; no Linux mantém fallback egui.
+        if !self.native_menu_iniciado {
+            let _ = self.native_menu.init_for_frame(frame);
+            self.native_menu_iniciado = true;
+        }
+        for evento in crate::native_menu::drain_events() {
+            self.tratar_menu_nativo(ctx, evento);
+        }
+
         if !self.modo_foco {
-            self.menu(ctx);
+            if !self.native_menu.active {
+                self.menu(ctx);
+            }
 
             if !self.sidebar_recolhida {
                 egui::SidePanel::left("navegacao")

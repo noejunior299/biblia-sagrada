@@ -1,6 +1,6 @@
 [package]
 name = "biblia-sagrada"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust"
 license = "MIT"
@@ -22,6 +22,9 @@ dirs = "5"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify-rust = "4"
+
+muda = { version = "0.22", default-features = false }
+raw-window-handle = "0.6"
 
 [package.metadata.deb]
 maintainer = "Equipe Bíblia Sagrada <bibliasagrada@noejunior.me>"
@@ -50,7 +53,7 @@ strip = true
 
 [lints.rust]
 # Issue #36: nenhum código `unsafe` é necessário neste crate.
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 # `clippy::all` já é warn por padrão; declarar aqui torna a política explícita

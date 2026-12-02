@@ -6,7 +6,7 @@
 # Saída: target/appimage/biblia-sagrada-<VERSAO>-x86_64.AppImage
 #
 # Variáveis de ambiente:
-#   VERSAO                 versão do artefato (padrão: 1.4.0)
+#   VERSAO                 versão do artefato (padrão: 1.4.1)
 #   APPIMAGETOOL_URL       URL do appimagetool (padrão: release "continuous")
 #   APPIMAGETOOL            caminho de um appimagetool já baixado
 #   SMOKE_TEST=1           após gerar, tenta iniciar o AppImage sob Xvfb
@@ -18,7 +18,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-VERSAO="${VERSAO:-1.4.0}"
+VERSAO="${VERSAO:-1.4.1}"
 ARQUIVO="biblia-sagrada-${VERSAO}-x86_64.AppImage"
 APPDIR="target/appimage/AppDir"
 SAIDA="target/appimage/${ARQUIVO}"
