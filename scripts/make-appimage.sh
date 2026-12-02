@@ -125,9 +125,9 @@ if [[ "${SMOKE_TEST:-0}" == "1" ]]; then
     set -e
     if [[ $codigo -ne 0 && $codigo -ne 124 ]] \
       && grep -qiE 'libfuse|fuse to run|require fuse|dlopen' target/appimage/smoke-test.log; then
-      log "FUSE indisponível: repetindo smoke test com --appimage-extract-and-run"
+      log "FUSE indisponível: repetindo smoke test com APPIMAGE_EXTRACT_AND_RUN=1"
       set +e
-      timeout 15 xvfb-run -a "$SAIDA" --appimage-extract-and-run \
+      APPIMAGE_EXTRACT_AND_RUN=1 timeout 15 xvfb-run -a "$SAIDA" \
         >target/appimage/smoke-test.log 2>&1
       codigo=$?
       set -e
