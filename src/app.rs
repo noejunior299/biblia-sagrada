@@ -1884,12 +1884,6 @@ impl eframe::App for BibliaApp {
         storage.flush();
     }
 
-    /// Sem a feature `persistence`, o eframe não chama `save`; grava no `on_exit`.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let mut storage = ArquivoStorage::carregar(caminho_sessao());
-        self.save(&mut storage);
-    }
-
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
@@ -1992,9 +1986,12 @@ impl eframe::App for BibliaApp {
         }
     }
 
-    /// Shutdown (#63): desfaz registros globais, drena fila `muda`, limpa
-    /// `ScrollArea`s e remove PDFs temporários de impressão.
+    /// Shutdown (#55/#63): grava a sessão, desfaz registros globais, drena a
+    /// fila `muda`, limpa `ScrollArea`s e remove PDFs temporários.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Sem a feature `persistence`, grava no `on_exit`.
+        let mut storage = ArquivoStorage::carregar(caminho_sessao());
+        self.save(&mut storage);
         self.limpar_memoria_egui(&self.ctx.clone());
         // #63 (native_menu.rs não pode ser editado por este agente, mas a
         // chamada pública `muda::MenuEvent::set_event_handler` é de app.rs):
