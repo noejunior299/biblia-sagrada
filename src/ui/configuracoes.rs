@@ -109,7 +109,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let cfg = match app.db.configuracoes() {
         Ok(cfg) => cfg,
         Err(erro) => {
-            app.set_status(format!("Não foi possível ler as configurações salvas: {erro}."));
+            app.set_status(format!(
+                "Não foi possível ler as configurações salvas: {erro}."
+            ));
             theme::aviso_erro(ui, &format!("Configurações indisponíveis: {erro}"));
             crate::data::models::Configuracoes::default()
         }

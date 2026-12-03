@@ -567,7 +567,10 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     // não mostramos zeros como se não houvesse dados.
     let (stats, stats_erro) = match app.db.estatisticas() {
         Ok(stats) => (stats, None),
-        Err(erro) => (crate::data::models::Estatisticas::default(), Some(erro.to_string())),
+        Err(erro) => (
+            crate::data::models::Estatisticas::default(),
+            Some(erro.to_string()),
+        ),
     };
     let ultimo = stats
         .ultimo_acesso

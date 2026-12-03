@@ -162,7 +162,10 @@ pub fn fazer_backup_com(
 fn vacuum_into(conn: &Connection, temp: &Path) -> Result<()> {
     // `VACUUM INTO` não pode rodar dentro de transação. O nome é passado como
     // parâmetro ligado (não interpolado). SQLite: alvo é uma expressão.
-    conn.execute("VACUUM INTO ?1", params![temp.to_string_lossy().into_owned()])?;
+    conn.execute(
+        "VACUUM INTO ?1",
+        params![temp.to_string_lossy().into_owned()],
+    )?;
     Ok(())
 }
 
@@ -319,15 +322,20 @@ mod tests {
         )
         .unwrap();
         for i in 0..n {
-            conn.execute("INSERT INTO t (id, txt) VALUES (?1, ?2)", params![i, format!("linha {i}")])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO t (id, txt) VALUES (?1, ?2)",
+                params![i, format!("linha {i}")],
+            )
+            .unwrap();
         }
         (conn, caminho)
     }
 
     fn contagem(caminho: &Path) -> i64 {
-        let conn = Connection::open_with_flags(caminho, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0)).unwrap()
+        let conn = Connection::open_with_flags(caminho, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+        conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap()
     }
 
     #[test]
@@ -341,7 +349,10 @@ mod tests {
         assert!(dest.is_file());
         let nome = dest.file_name().unwrap().to_string_lossy().to_string();
         assert!(nome.starts_with(PREFIXO_BACKUP), "nome={nome}");
-        assert!(nome.ends_with(&format!(".{EXTENSAO_BACKUP}")), "nome={nome}");
+        assert!(
+            nome.ends_with(&format!(".{EXTENSAO_BACKUP}")),
+            "nome={nome}"
+        );
         integridade_ok(&dest).unwrap(); // PRAGMA integrity_check == ok (#51)
         assert_eq!(contagem(&dest), 50); // WAL aplicado; nada perdido
         assert!(!temp_de(&dest).exists()); // sem temp para trás
@@ -354,7 +365,8 @@ mod tests {
         let (conn, _db) = banco_wal(tmp.path(), 0);
         for i in 0..500 {
             // grava MUITO e NÃO faz checkpoint manual: pode estar só no -wal
-            conn.execute("INSERT INTO t (id, txt) VALUES (?1, ?2)", params![i, "x"]).unwrap();
+            conn.execute("INSERT INTO t (id, txt) VALUES (?1, ?2)", params![i, "x"])
+                .unwrap();
         }
         let dest = fazer_backup(&conn, &tmp.path().join("backups"), RETENCAO_BACKUPS).unwrap();
         assert_eq!(contagem(&dest), 500);
@@ -408,7 +420,11 @@ mod tests {
         let tmps = fs::read_dir(&backups)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(&format!(".{SUFIXO_TEMP}")))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .ends_with(&format!(".{SUFIXO_TEMP}"))
+            })
             .count();
         assert_eq!(tmps, 0);
     }
@@ -437,14 +453,21 @@ mod tests {
         let semente = tmp.path().join("semente.db");
         {
             let c = Connection::open(&semente).unwrap();
-            c.execute_batch("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);").unwrap();
+            c.execute_batch("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);")
+                .unwrap();
         }
         for i in 0..10 {
             let nome = format!("{PREFIXO_BACKUP}2026-01-01_00-00-{i:02}.000.{EXTENSAO_BACKUP}");
             fs::copy(&semente, backups.join(nome)).unwrap();
         }
         // temp não conta como backup.
-        fs::write(backups.join(format!("{PREFIXO_BACKUP}zzz.{EXTENSAO_BACKUP}.{SUFIXO_TEMP}")), b"x").unwrap();
+        fs::write(
+            backups.join(format!(
+                "{PREFIXO_BACKUP}zzz.{EXTENSAO_BACKUP}.{SUFIXO_TEMP}"
+            )),
+            b"x",
+        )
+        .unwrap();
 
         let retencao = 7;
         let novo = fazer_backup(&conn, &backups, retencao).unwrap();
@@ -468,7 +491,9 @@ mod tests {
         fs::write(backups.join("outro.txt"), b"").unwrap();
         fs::write(backups.join("biblia-x.txt"), b"").unwrap();
         assert_eq!(listar_backups(&backups).unwrap().len(), 1);
-        assert!(listar_backups(&tmp.path().join("nao-existe")).unwrap().is_empty());
+        assert!(listar_backups(&tmp.path().join("nao-existe"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

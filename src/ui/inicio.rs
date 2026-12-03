@@ -334,7 +334,9 @@ fn escritura(app: &BibliaApp, extra: f32) -> egui::FontId {
 ///
 /// #53: erros de dados NÃO são `.ok()` mascarados; propagamos
 /// `Err(BibliaError)`. `Ok(None)` = nenhum versículo disponível.
-fn versiculo_para_anotacao(app: &BibliaApp) -> Result<Option<i64>, crate::data::models::BibliaError> {
+fn versiculo_para_anotacao(
+    app: &BibliaApp,
+) -> Result<Option<i64>, crate::data::models::BibliaError> {
     if let Some(id) = app.versiculo_atual_id() {
         return Ok(Some(id));
     }

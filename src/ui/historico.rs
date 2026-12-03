@@ -32,7 +32,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let versiculos = match app.db.historico_versiculos() {
         Ok(v) => v,
         Err(erro) => {
-            app.set_status(format!("Não foi possível ler os versículos visitados: {erro}."));
+            app.set_status(format!(
+                "Não foi possível ler os versículos visitados: {erro}."
+            ));
             erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
             Vec::new()
         }
@@ -62,7 +64,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     // Um único estado vazio quando não há nada registrado: nunca duas
     // mensagens concorrentes nas duas seções (#30).
-    if erro_leitura.is_none() && capitulos.is_empty() && versiculos.is_empty() && termo.trim().is_empty() {
+    if erro_leitura.is_none()
+        && capitulos.is_empty()
+        && versiculos.is_empty()
+        && termo.trim().is_empty()
+    {
         vazio(
             ui,
             app,

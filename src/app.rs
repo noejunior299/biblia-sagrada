@@ -377,14 +377,12 @@ impl BibliaApp {
             }
         };
         let tema_sistema_efetivo = detectar_tema_sistema();
-        let status = if erro_inicial.is_none()
-            && erro_inicial_dados.is_none()
-            && !importacao_pendente
-        {
-            Some(("Banco pronto".to_owned(), Instant::now()))
-        } else {
-            None
-        };
+        let status =
+            if erro_inicial.is_none() && erro_inicial_dados.is_none() && !importacao_pendente {
+                Some(("Banco pronto".to_owned(), Instant::now()))
+            } else {
+                None
+            };
 
         let mut app = Self {
             db,
@@ -1082,23 +1080,27 @@ impl BibliaApp {
                 if let Err(limpeza) = std::fs::remove_file(&caminho) {
                     eprintln!("remove PDF parcial falhou: {limpeza}");
                 }
-                self.set_status(format!("Não foi possível gerar o PDF do capítulo. ({erro})"));
+                self.set_status(format!(
+                    "Não foi possível gerar o PDF do capítulo. ({erro})"
+                ));
             }
         }
     }
 
-/// best-effort cleanup de `biblia-sagrada-*.pdf` antigos na pasta dedicada
-/// de impressão (#62). A remoção acontece só na próxima chamada; nunca remove
-/// o arquivo atual; erros ignorados (ex.: visualizador com arquivo aberto).
-fn limpar_pdfs_impressao(pasta: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(pasta) else { return };
-    for entrada in rd.filter_map(std::result::Result::ok) {
-        let nome = entrada.file_name().to_string_lossy().into_owned();
-        if nome.starts_with("biblia-sagrada-") && nome.ends_with(".pdf") {
-            let _ = std::fs::remove_file(entrada.path());
+    /// best-effort cleanup de `biblia-sagrada-*.pdf` antigos na pasta dedicada
+    /// de impressão (#62). A remoção acontece só na próxima chamada; nunca remove
+    /// o arquivo atual; erros ignorados (ex.: visualizador com arquivo aberto).
+    fn limpar_pdfs_impressao(pasta: &std::path::Path) {
+        let Ok(rd) = std::fs::read_dir(pasta) else {
+            return;
+        };
+        for entrada in rd.filter_map(std::result::Result::ok) {
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            if nome.starts_with("biblia-sagrada-") && nome.ends_with(".pdf") {
+                let _ = std::fs::remove_file(entrada.path());
+            }
         }
     }
-}
 
     /// Copia texto + referência e abre as opções de compartilhamento (#42).
     pub fn compartilhar_versiculo(&mut self, versiculo_id: i64) {

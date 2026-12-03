@@ -91,7 +91,7 @@ fn historico_com_apenas_versiculos_visitados() {
 fn referencias_cruzadas_painel_e_navegacao_sem_panico() {
     let (ctx, mut app) = app_de_teste();
     app.navegar(Pagina::Biblia);
-    app.carregar_capitulo();
+    app.carregar_capitulo_avisando();
 
     let id = app.versiculos.first().map(|v| v.id).expect("versículo");
     // Abre o painel por versículo.
@@ -229,9 +229,7 @@ fn scroll_area_memoria_nao_cresce_indefinidamente() {
     for cap in 1..=1189_i32 {
         let id = egui::Id::new(format!("tela-biblia-1-{cap}"));
         // Simula rolagem persistida sob esse id (como `ScrollArea` faz).
-        ctx.data_mut(|d| {
-            d.insert_persisted(id, egui::containers::scroll_area::State::default())
-        });
+        ctx.data_mut(|d| d.insert_persisted(id, egui::containers::scroll_area::State::default()));
         // Nossa limpeza ao trocar de rolagem (#63).
         app.registrar_id_scroll(&ctx, id);
     }
