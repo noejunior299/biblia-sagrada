@@ -4,27 +4,9 @@ use crate::app::{BibliaApp, EditorAnotacao};
 use crate::data::models::{Livro, Testamento};
 use crate::theme::{self, Palette};
 
-// (versículo, anotação, título, conteúdo) — rascunho preservado ao fechar o editor.
-type RascunhoEditor = (i64, Option<i64>, String, String);
-
-thread_local! {
-    static SELETOR_TERMO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    static SELETOR_LIVRO: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
-    static SELETOR_FOCO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static ERRO_EDITOR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    // Identidade da sessão do editor: ao abrir uma anotação diferente, o
-    // título volta a receber o foco e a linha de base das alterações muda.
-    static EDITOR_SESSAO: std::cell::Cell<Option<(i64, Option<i64>)>> = const { std::cell::Cell::new(None) };
-    static EDITOR_ORIGINAL: std::cell::RefCell<(String, String)> = const {
-        std::cell::RefCell::new((String::new(), String::new()))
-    };
-    static EDITOR_RASCUNHO: std::cell::RefCell<Option<RascunhoEditor>> = const {
-        std::cell::RefCell::new(None)
-    };
-    static EDITOR_CONFIRMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static REFERENCIA_FOCO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static ERRO_REFERENCIA: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
+// O estado que antes vivia em `thread_local!` (#55) agora mora em `BibliaApp::ui`
+// (`crate::ui::EstadoUi`). `RascunhoEditor` (versículo, anotação, título,
+// conteúdo) é preservado ao fechar o editor em `EstadoUi::editor_rascunho`.
 
 pub fn ui(ctx: &egui::Context, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
@@ -34,33 +16,31 @@ pub fn ui(ctx: &egui::Context, app: &mut BibliaApp) {
     // Se o App tiver interpretado Esc como "fechar editor" enquanto a
     // confirmação de descarte estava aberta, reabre o rascunho: alterações
     // não salvas nunca desaparecem sem confirmação (#39).
-    if app.editor.is_none() && EDITOR_CONFIRMA.get() {
-        EDITOR_RASCUNHO.with(|r| {
-            if let Some((versiculo_id, id, titulo, conteudo)) = r.borrow().clone() {
-                app.editor = Some(EditorAnotacao {
-                    versiculo_id,
-                    id,
-                    titulo,
-                    conteudo,
-                });
-            }
-        });
+    if app.editor.is_none() && app.ui.editor_confirma {
+        if let Some((versiculo_id, id, titulo, conteudo)) = app.ui.editor_rascunho.clone() {
+            app.editor = Some(EditorAnotacao {
+                versiculo_id,
+                id,
+                titulo,
+                conteudo,
+            });
+        }
     }
-    if app.editor.is_none() && !EDITOR_CONFIRMA.get() {
-        EDITOR_SESSAO.set(None);
-        EDITOR_CONFIRMA.set(false);
-        EDITOR_RASCUNHO.with(|r| *r.borrow_mut() = None);
+    if app.editor.is_none() && !app.ui.editor_confirma {
+        app.ui.editor_sessao = None;
+        app.ui.editor_confirma = false;
+        app.ui.editor_rascunho = None;
     }
     // O App pode fechar um overlay antes desta função rodar (Esc no topo da
     // pilha). Limpar aqui garante foco automático e termo limpo ao reabrir.
     if !app.dialogo_referencia {
-        REFERENCIA_FOCO.set(true);
-        ERRO_REFERENCIA.with(|e| e.borrow_mut().clear());
+        app.ui.referencia_foco = true;
+        app.ui.erro_referencia.clear();
     }
     if !app.seletor_livros {
-        SELETOR_TERMO.with(|t| t.borrow_mut().clear());
-        SELETOR_LIVRO.set(None);
-        SELETOR_FOCO.set(true);
+        app.ui.seletor_termo.clear();
+        app.ui.seletor_livro = None;
+        app.ui.seletor_foco = true;
     }
 
     // Um único modal por frame. Além de evitar sobreposição de janelas,
@@ -146,8 +126,8 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 confirmar = input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
             });
 
-            let pedir_foco = SELETOR_FOCO.get();
-            let mut termo = SELETOR_TERMO.with(|t| t.borrow().clone());
+            let pedir_foco = app.ui.seletor_foco;
+            let mut termo = app.ui.seletor_termo.clone();
             let campo = ui.add_sized(
                 [520.0, 34.0],
                 egui::TextEdit::singleline(&mut termo)
@@ -157,8 +137,8 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             if pedir_foco {
                 campo.request_focus();
             }
-            SELETOR_FOCO.set(false);
-            SELETOR_TERMO.with(|t| *t.borrow_mut() = termo.clone());
+            app.ui.seletor_foco = false;
+            app.ui.seletor_termo = termo.clone();
 
             ui.label(
                 egui::RichText::new("Use as setas ou Tab para navegar. Enter seleciona o livro.")
@@ -180,8 +160,9 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 .cloned()
                 .collect();
 
-            let atual = SELETOR_LIVRO
-                .get()
+            let atual = app
+                .ui
+                .seletor_livro
                 .filter(|id| filtrados.iter().any(|l| l.id == *id));
             let indice = atual.and_then(|id| filtrados.iter().position(|l| l.id == id));
             let mut selecionado = atual;
@@ -224,7 +205,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             if let Some(id) = escolhido {
                 selecionado = Some(id);
             }
-            SELETOR_LIVRO.set(selecionado);
+            app.ui.seletor_livro = selecionado;
 
             if confirmar {
                 match selecionado {
@@ -234,7 +215,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     Some(_) => {}
                     None => {
                         if let Some(l) = filtrados.first() {
-                            SELETOR_LIVRO.set(Some(l.id));
+                            app.ui.seletor_livro = Some(l.id);
                         }
                     }
                 }
@@ -243,8 +224,9 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             ui.add_space(14.0);
             ui.separator();
             ui.add_space(10.0);
-            let alvo = SELETOR_LIVRO
-                .get()
+            let alvo = app
+                .ui
+                .seletor_livro
                 .and_then(|id| livros.iter().find(|l| l.id == id));
             match alvo {
                 Some(l) => {
@@ -299,9 +281,9 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     }
     if resposta.should_close() || fecha || !app.seletor_livros {
         app.seletor_livros = false;
-        SELETOR_TERMO.with(|t| t.borrow_mut().clear());
-        SELETOR_LIVRO.set(None);
-        SELETOR_FOCO.set(true);
+        app.ui.seletor_termo.clear();
+        app.ui.seletor_livro = None;
+        app.ui.seletor_foco = true;
     }
 }
 
@@ -341,43 +323,40 @@ fn coluna(
 }
 
 fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let Some(atual) = app.editor.as_ref() else {
-        EDITOR_SESSAO.set(None);
-        EDITOR_ORIGINAL.with(|o| *o.borrow_mut() = (String::new(), String::new()));
-        EDITOR_RASCUNHO.with(|r| *r.borrow_mut() = None);
-        EDITOR_CONFIRMA.set(false);
+    // Clona a entrada para não segurar empréstimo de `app.editor` dentro do modal.
+    let Some(atual) = app.editor.clone() else {
+        app.ui.editor_sessao = None;
+        app.ui.editor_original = (String::new(), String::new());
+        app.ui.editor_rascunho = None;
+        app.ui.editor_confirma = false;
         return;
     };
 
     let versiculo_id = atual.versiculo_id;
     let id_anotacao = atual.id;
-    let titulo_inicial = atual.titulo.clone();
-    let conteudo_inicial = atual.conteudo.clone();
+    let titulo_inicial = atual.titulo;
+    let conteudo_inicial = atual.conteudo;
     let sessao = (versiculo_id, id_anotacao);
-    let novo = EDITOR_SESSAO.get() != Some(sessao);
+    let novo = app.ui.editor_sessao != Some(sessao);
     if novo {
-        EDITOR_SESSAO.set(Some(sessao));
-        EDITOR_ORIGINAL.with(|o| {
-            *o.borrow_mut() = (titulo_inicial.clone(), conteudo_inicial.clone());
-        });
-        EDITOR_CONFIRMA.set(false);
+        app.ui.editor_sessao = Some(sessao);
+        app.ui.editor_original = (titulo_inicial.clone(), conteudo_inicial.clone());
+        app.ui.editor_confirma = false;
     }
 
     let referencia = referencia_do_versiculo(app, versiculo_id);
-    let erro = ERRO_EDITOR.with(|e| e.borrow().clone());
-    let original = EDITOR_ORIGINAL.with(|o| o.borrow().clone());
+    let erro = app.ui.erro_editor.clone();
+    let original = app.ui.editor_original.clone();
     let mut titulo = titulo_inicial;
     let mut conteudo = conteudo_inicial;
     let sujo = titulo != original.0 || conteudo != original.1;
-    let confirma = EDITOR_CONFIRMA.get();
+    let confirma = app.ui.editor_confirma;
     let mut salvar = false;
     let mut cancelar = false;
     let mut fechar = false;
 
-    // Mantém os rascunhos fora do app para sobreviver a um Esc global.
-    EDITOR_RASCUNHO.with(|r| {
-        *r.borrow_mut() = Some((versiculo_id, id_anotacao, titulo.clone(), conteudo.clone()));
-    });
+    // Mantém os rascunhos no estado para sobreviver a um Esc global.
+    app.ui.editor_rascunho = Some((versiculo_id, id_anotacao, titulo.clone(), conteudo.clone()));
 
     let resposta = egui::containers::Modal::new(egui::Id::new("editor-anotacao"))
         .frame(moldura(p))
@@ -430,7 +409,7 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 );
                 ui.horizontal(|ui| {
                     if ui.button("Continuar editando").clicked() {
-                        EDITOR_CONFIRMA.set(false);
+                        app.ui.editor_confirma = false;
                     }
                     if ui.button("Descartar alterações").clicked() {
                         cancelar = true;
@@ -441,11 +420,8 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 ui.horizontal(|ui| {
                     if ui.button("Salvar anotação").clicked() {
                         if titulo.trim().is_empty() || conteudo.trim().is_empty() {
-                            ERRO_EDITOR.with(|e| {
-                                *e.borrow_mut() =
-                                    "Dê um título e escreva o conteúdo antes de salvar."
-                                        .to_string();
-                            });
+                            app.ui.erro_editor =
+                                "Dê um título e escreva o conteúdo antes de salvar.".to_string();
                         } else {
                             salvar = true;
                         }
@@ -464,14 +440,14 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         if sujo {
             // Esc/backdrop/Cancelar só pedem a decisão; nada é descartado
             // enquanto o usuário não confirmar.
-            EDITOR_CONFIRMA.set(true);
+            app.ui.editor_confirma = true;
         } else {
             cancelar = true;
         }
     }
     if cancelar {
         app.editor = None;
-        limpar_editor();
+        limpar_editor(&mut app.ui);
         return;
     }
     if let Some(e) = app.editor.as_mut() {
@@ -480,16 +456,16 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     }
     if salvar {
         app.salvar_anotacao();
-        limpar_editor();
+        limpar_editor(&mut app.ui);
     }
 }
 
-fn limpar_editor() {
-    ERRO_EDITOR.with(|e| e.borrow_mut().clear());
-    EDITOR_SESSAO.set(None);
-    EDITOR_ORIGINAL.with(|o| *o.borrow_mut() = (String::new(), String::new()));
-    EDITOR_RASCUNHO.with(|r| *r.borrow_mut() = None);
-    EDITOR_CONFIRMA.set(false);
+fn limpar_editor(ui: &mut crate::ui::EstadoUi) {
+    ui.erro_editor.clear();
+    ui.editor_sessao = None;
+    ui.editor_original = (String::new(), String::new());
+    ui.editor_rascunho = None;
+    ui.editor_confirma = false;
 }
 
 fn referencia_do_versiculo(app: &BibliaApp, id: i64) -> String {
@@ -509,9 +485,9 @@ fn referencia_do_versiculo(app: &BibliaApp, id: i64) -> String {
 
 /// "Ir para referência" (#44): campo pequeno ligado a `referencia_termo`.
 fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let pedir_foco = REFERENCIA_FOCO.get();
-    REFERENCIA_FOCO.set(false);
-    let erro = ERRO_REFERENCIA.with(|e| e.borrow().clone());
+    let pedir_foco = app.ui.referencia_foco;
+    app.ui.referencia_foco = false;
+    let erro = app.ui.erro_referencia.clone();
     let mut cancelar = false;
     let mut abrir = false;
 
@@ -570,20 +546,18 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     if abrir {
         let termo = app.referencia_termo.clone();
         if app.abrir_referencia(&termo) {
-            ERRO_REFERENCIA.with(|e| e.borrow_mut().clear());
+            app.ui.erro_referencia.clear();
             app.dialogo_referencia = false;
-            REFERENCIA_FOCO.set(true);
+            app.ui.referencia_foco = true;
         } else {
-            ERRO_REFERENCIA.with(|e| {
-                *e.borrow_mut() =
-                    "Não encontramos essa referência. Tente um livro e um capítulo.".to_string();
-            });
+            app.ui.erro_referencia =
+                "Não encontramos essa referência. Tente um livro e um capítulo.".to_string();
         }
     }
     if cancelar {
         app.dialogo_referencia = false;
-        ERRO_REFERENCIA.with(|e| e.borrow_mut().clear());
-        REFERENCIA_FOCO.set(true);
+        app.ui.erro_referencia.clear();
+        app.ui.referencia_foco = true;
     }
 }
 

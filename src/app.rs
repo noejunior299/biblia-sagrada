@@ -111,8 +111,9 @@ fn detectar_tema_sistema() -> Tema {
     Tema::Claro
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub enum Pagina {
+    #[default]
     Inicio,
     Biblia,
     Busca,
@@ -158,6 +159,95 @@ pub struct EditorAnotacao {
     pub conteudo: String,
 }
 
+/// Estado de sessão persistido entre execuções (#55).
+///
+/// Salvo em `eframe::App::save` (via `eframe::Storage`) e, para funcionar sem a
+/// feature `persistence` do eframe, também em um JSON próprio. Lido no startup.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SessaoSalva {
+    #[serde(default)]
+    pub pagina: Pagina,
+    #[serde(default)]
+    pub versiculo_sel: Option<i32>,
+    /// Rolagem `[x, y]` da área central (#18/#55).
+    #[serde(default)]
+    pub rolagem: [f32; 2],
+    /// Barra lateral recolhida (#42/#55).
+    #[serde(default)]
+    pub sidebar_recolhida: bool,
+}
+
+impl Default for SessaoSalva {
+    fn default() -> Self {
+        Self {
+            pagina: Pagina::Inicio,
+            versiculo_sel: None,
+            rolagem: [0.0, 0.0],
+            sidebar_recolhida: false,
+        }
+    }
+}
+
+/// Chave de `eframe::Storage` para a sessão (#55).
+pub const SESSAO_KEY: &str = "biblia-sagrada.sessao";
+
+/// Caminho do JSON próprio de sessão (fallback sem feature `persistence`).
+fn caminho_sessao() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("biblia-sagrada").join("sessao-55.json"))
+}
+
+/// `eframe::Storage` em arquivo JSON, usado no `on_exit` quando o eframe não
+/// provê armazenamento (feature `persistence` desligada).
+struct ArquivoStorage {
+    caminho: Option<PathBuf>,
+    dados: std::collections::BTreeMap<String, String>,
+}
+
+impl ArquivoStorage {
+    fn carregar(caminho: Option<PathBuf>) -> Self {
+        let dados = caminho
+            .as_ref()
+            .and_then(|c| std::fs::read_to_string(c).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self { caminho, dados }
+    }
+}
+
+impl eframe::Storage for ArquivoStorage {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.dados.get(key).cloned()
+    }
+    fn set_string(&mut self, key: &str, value: String) {
+        self.dados.insert(key.to_owned(), value);
+    }
+    fn flush(&mut self) {
+        if let Some(caminho) = &self.caminho {
+            if let Some(pai) = caminho.parent() {
+                let _ = std::fs::create_dir_all(pai);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&self.dados) {
+                let _ = std::fs::write(caminho, json);
+            }
+        }
+    }
+}
+
+/// Lê a sessão salva (chave `SESSAO_KEY`) de qualquer `eframe::Storage`.
+fn ler_sessao(storage: &dyn eframe::Storage) -> Option<SessaoSalva> {
+    storage
+        .get_string(SESSAO_KEY)
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// Sessão a restaurar no startup (#55): eframe storage (feature `persistence`)
+/// ou, como fallback, o JSON próprio gravado em `on_exit`.
+fn sessao_restaurada(cc: &eframe::CreationContext<'_>) -> Option<SessaoSalva> {
+    cc.storage
+        .and_then(ler_sessao)
+        .or_else(|| ler_sessao(&ArquivoStorage::carregar(caminho_sessao())))
+}
+
 pub struct BibliaApp {
     pub db: SqliteBibliaService,
     pub pagina: Pagina,
@@ -200,6 +290,12 @@ pub struct BibliaApp {
     pub referencia_termo: String,
     /// Leitura sem barra lateral nem ações (#42).
     pub modo_foco: bool,
+    /// Estado de UI que antes vivia em `thread_local!` (#55).
+    pub ui: crate::ui::EstadoUi,
+    /// Rolagem atual `[x, y]` da área central (#18/#55).
+    pub rolagem: egui::Vec2,
+    /// Rolagem a reaplicar no próximo frame (restauração de sessão #55).
+    rolagem_pendente: Option<egui::Vec2>,
     /// `(livros importados, total de livros)` enquanto a primeira importação
     /// do KJA acontece em segundo plano (#41). `None` = banco pronto.
     pub progresso_importacao: Option<(usize, usize)>,
@@ -280,10 +376,15 @@ impl BibliaApp {
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
             foco_busca: false,
+            // #55: lido no startup; o valor salvo é restaurado logo após
+            // `carregar_capitulo()` na sessão persistida.
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
             modo_foco: false,
+            ui: crate::ui::EstadoUi::default(),
+            rolagem: egui::Vec2::ZERO,
+            rolagem_pendente: None,
             progresso_importacao,
             pos_importacao_backup: importacao_pendente && cfg.backup_automatico,
             pos_importacao_notificar: importacao_pendente && cfg.notificacao_versiculo_dia,
@@ -305,6 +406,13 @@ impl BibliaApp {
 
         app.carregar_capitulo();
         app.recarregar_colecoes();
+
+        // #55: restaura sessão persistida (página, versículo, rolagem,
+        // barra lateral). `sidebar_recolhida` é lido aqui no startup.
+        if let Some(sessao) = sessao_restaurada(cc) {
+            app.aplicar_sessao(sessao);
+        }
+
         theme::apply(
             &app.ctx,
             app.tema_efetivo(),
@@ -1472,10 +1580,15 @@ impl BibliaApp {
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
             foco_busca: false,
+            // #55: lido no startup; o valor salvo é restaurado logo após
+            // `carregar_capitulo()` na sessão persistida.
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
             modo_foco: false,
+            ui: crate::ui::EstadoUi::default(),
+            rolagem: egui::Vec2::ZERO,
+            rolagem_pendente: None,
             progresso_importacao: None,
             pos_importacao_backup: false,
             pos_importacao_notificar: false,
@@ -1490,7 +1603,48 @@ impl BibliaApp {
     }
 }
 
+impl BibliaApp {
+    /// Estado de sessão atual a persistir (#55).
+    pub fn sessao_salva(&self) -> SessaoSalva {
+        SessaoSalva {
+            pagina: self.pagina,
+            versiculo_sel: self.versiculo_sel,
+            rolagem: [self.rolagem.x, self.rolagem.y],
+            sidebar_recolhida: self.sidebar_recolhida,
+        }
+    }
+
+    /// Restaura sessão persistida no startup (#55).
+    pub fn aplicar_sessao(&mut self, sessao: SessaoSalva) {
+        self.pagina = sessao.pagina;
+        // `sidebar_recolhida` lido no startup (#42/#55).
+        self.sidebar_recolhida = sessao.sidebar_recolhida;
+        // Versículo persistido; valida contra o capítulo já carregado.
+        self.versiculo_sel = sessao
+            .versiculo_sel
+            .filter(|n| *n >= 1 && (*n as usize) <= self.versiculos.len());
+        self.rolagem = egui::vec2(sessao.rolagem[0], sessao.rolagem[1]);
+        // Reaplica a rolagem no primeiro frame depois da restauração.
+        self.rolagem_pendente = Some(self.rolagem);
+    }
+}
+
 impl eframe::App for BibliaApp {
+    /// Persiste sessão (#55): página, versículo, rolagem, barra lateral.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let sessao = self.sessao_salva();
+        if let Ok(json) = serde_json::to_string(&sessao) {
+            storage.set_string(SESSAO_KEY, json);
+        }
+        storage.flush();
+    }
+
+    /// Sem a feature `persistence`, o eframe não chama `save`; grava no `on_exit`.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let mut storage = ArquivoStorage::carregar(caminho_sessao());
+        self.save(&mut storage);
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
@@ -1550,18 +1704,23 @@ impl eframe::App for BibliaApp {
             }
             // #18: id por página, com sufixo do capítulo na Bíblia: a rolagem
             // sobrevive a trocas de tema e reinicia ao trocar de capítulo.
+            // #55: a rolagem é rastreada e persistida; no startup a rolagem
+            // salva é reaplicada uma vez (`rolagem_pendente`).
             let id_scroll = self.id_scroll();
-            egui::ScrollArea::vertical()
-                .id_salt(id_scroll)
-                .show(ui, |ui| match self.pagina {
-                    Pagina::Inicio => ui::inicio::ui(ui, self),
-                    Pagina::Biblia => ui::biblia::ui(ui, self),
-                    Pagina::Busca => ui::busca::ui(ui, self),
-                    Pagina::Favoritos => ui::favoritos::ui(ui, self),
-                    Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
-                    Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
-                    Pagina::Historico => ui::historico::ui(ui, self),
-                });
+            let mut area = egui::ScrollArea::vertical().id_salt(id_scroll);
+            if let Some(offset) = self.rolagem_pendente.take() {
+                area = area.scroll_offset(offset);
+            }
+            let output = area.show(ui, |ui| match self.pagina {
+                Pagina::Inicio => ui::inicio::ui(ui, self),
+                Pagina::Biblia => ui::biblia::ui(ui, self),
+                Pagina::Busca => ui::busca::ui(ui, self),
+                Pagina::Favoritos => ui::favoritos::ui(ui, self),
+                Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
+                Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
+                Pagina::Historico => ui::historico::ui(ui, self),
+            });
+            self.rolagem = output.state.offset;
         });
 
         if self.progresso_importacao.is_some() {

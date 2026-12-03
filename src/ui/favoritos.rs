@@ -4,10 +4,7 @@ use crate::app::{BibliaApp, Pagina};
 use crate::data::models::Favorito;
 use crate::theme;
 
-thread_local! {
-    // 0 = mais recentes, 1 = referência.
-    static ORDEM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-}
+// `ORDEM` antes era `thread_local!` (#55); agora vive em `BibliaApp::ui.favoritos_ordem`.
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
@@ -35,7 +32,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .font(fonte_campo),
     );
 
-    let ordem = ORDEM.get();
+    let ordem = app.ui.favoritos_ordem;
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let rotulo = if ordem == 0 {
@@ -44,7 +41,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             "Ordenar: referência"
         };
         if ui.button(rotulo).clicked() {
-            ORDEM.set(if ordem == 0 { 1 } else { 0 });
+            app.ui.favoritos_ordem = if ordem == 0 { 1 } else { 0 };
         }
         ui.label(
             egui::RichText::new(format!("{} guardados", app.favoritos.len()))

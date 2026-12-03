@@ -3,6 +3,69 @@
 //! Cada página recebe o `Ui` do `CentralPanel`; os overlays recebem o `Context`.
 //! Cores e fontes vêm sempre de `crate::theme`.
 
+/// Estado de UI que antes vivia em `thread_local!` (#55).
+///
+/// Toda a mutação acontece no `BibliaApp`, que é o único estado global da app:
+/// nada de células `Cell`/`RefCell` escondidas por thread. Isso torna o estado
+/// testável, determinístico e persistível.
+#[derive(Debug, Clone)]
+pub struct EstadoUi {
+    // ---- Histórico (#30) ----
+    /// Busca local, compartilhada pelas duas seções do histórico.
+    pub historico_termo: String,
+    /// 0 = mais recentes, 1 = mais antigos.
+    pub historico_ordem: u8,
+    /// Confirmação de "Limpar histórico" exibida só após o clique no botão.
+    pub historico_confirmar_limpeza: bool,
+    // ---- Anotações ----
+    /// 0 = mais recentes, 1 = referência.
+    pub anotacoes_ordem: u8,
+    // ---- Favoritos ----
+    /// 0 = mais recentes, 1 = referência.
+    pub favoritos_ordem: u8,
+    // ---- Seletor de livros ----
+    pub seletor_termo: String,
+    pub seletor_livro: Option<i64>,
+    /// O campo do seletor assume o foco ao abrir.
+    pub seletor_foco: bool,
+    // ---- Editor de anotação (#39) ----
+    pub erro_editor: String,
+    /// Identidade da sessão do editor `(versiculo_id, id_anotacao)`.
+    pub editor_sessao: Option<(i64, Option<i64>)>,
+    /// Linha de base das alterações `(titulo, conteudo)`.
+    pub editor_original: (String, String),
+    /// Rascunho preservado ao fechar o editor: `(versiculo, anotação, título, conteúdo)`.
+    pub editor_rascunho: Option<(i64, Option<i64>, String, String)>,
+    /// Confirmação de descarte de alterações não salvas.
+    pub editor_confirma: bool,
+    // ---- "Ir para referência" (#44) ----
+    /// O campo de referência assume o foco ao abrir.
+    pub referencia_foco: bool,
+    pub erro_referencia: String,
+}
+
+impl Default for EstadoUi {
+    fn default() -> Self {
+        Self {
+            historico_termo: String::new(),
+            historico_ordem: 0,
+            historico_confirmar_limpeza: false,
+            anotacoes_ordem: 0,
+            favoritos_ordem: 0,
+            seletor_termo: String::new(),
+            seletor_livro: None,
+            seletor_foco: true,
+            erro_editor: String::new(),
+            editor_sessao: None,
+            editor_original: (String::new(), String::new()),
+            editor_rascunho: None,
+            editor_confirma: false,
+            referencia_foco: true,
+            erro_referencia: String::new(),
+        }
+    }
+}
+
 pub mod anotacoes;
 pub mod biblia;
 pub mod busca;
