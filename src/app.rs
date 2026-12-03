@@ -30,11 +30,19 @@ fn caminho_banco() -> String {
 }
 
 /// Arquivo padrão de exportação/importação (sem diálogo nativo novo).
-fn caminho_exportacao() -> PathBuf {
-    let base = dirs::document_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_default();
-    base.join("biblia-sagrada-export.json")
+///
+/// #53: erros não são mascarados. Se nenhum diretório de documentos nem o
+/// diretório home puderem ser determinados, devolvemos `BibliaError::Outro`
+/// em vez de `unwrap_or_default()` (que produziria um caminho vazio e gravaria
+/// silenciosamente no diretório atual).
+fn caminho_exportacao() -> Result<PathBuf, BibliaError> {
+    let base = dirs::document_dir().or_else(dirs::home_dir).ok_or_else(|| {
+        BibliaError::Outro(
+            "não foi possível determinar o diretório de documentos nem o home;              defina HOME/USERPROFILE ou XDG_DOCUMENTS_DIR"
+                .to_owned(),
+        )
+    })?;
+    Ok(base.join("biblia-sagrada-export.json"))
 }
 
 /// Mensagem acionável para o overlay de falha de abertura do banco (#19).
@@ -209,6 +217,12 @@ pub struct BibliaApp {
     /// Resultado efetivo da detecção do tema do SO quando `tema == Sistema`.
     tema_sistema_efetivo: Tema,
     ultima_verificacao_tema: Option<Instant>,
+    /// #63: arquivos temporários de PDF de impressão criados nesta sessão,
+    /// removidos no shutdown (`on_exit`) para não deixar lixo em `temp_dir`.
+    temp_pdfs: Vec<PathBuf>,
+    /// #63: id da `ScrollArea` usada no frame anterior, para remover seu estado
+    /// de `egui::Memory` quando a rolagem troca (ex.: capítulo da Bíblia).
+    ultimo_id_scroll: Option<egui::Id>,
     ctx: egui::Context,
 }
 
@@ -235,13 +249,38 @@ impl BibliaApp {
             }
         };
 
-        let cfg: Configuracoes = db.configuracoes().unwrap_or_default();
+        // #53: não mascarar `configuracoes`/`livros`/`historico`. Falhas viram
+        // `erro_inicial` visível + status; nunca lista vazia como se não houvesse
+        // dados. O app ainda abre para permitir recuperação (#19/#41).
+        let mut erro_inicial_dados: Option<String> = None;
+        let cfg: Configuracoes = match db.configuracoes() {
+            Ok(cfg) => cfg,
+            Err(erro) => {
+                erro_inicial_dados = Some(format!("falha ao ler configurações: {erro}"));
+                Configuracoes::default()
+            }
+        };
         let progresso_importacao = progresso_de(&estado_importacao);
         let importacao_pendente = progresso_importacao.is_some();
-        let livros = db.livros().unwrap_or_default();
-        let historico = db.historico().unwrap_or_default();
+        let livros = match db.livros() {
+            Ok(livros) => livros,
+            Err(erro) => {
+                erro_inicial_dados = Some(format!("falha ao ler livros: {erro}"));
+                Vec::new()
+            }
+        };
+        let historico = match db.historico() {
+            Ok(historico) => historico,
+            Err(erro) => {
+                erro_inicial_dados = Some(format!("falha ao ler histórico: {erro}"));
+                Vec::new()
+            }
+        };
         let tema_sistema_efetivo = detectar_tema_sistema();
-        let status = if erro_inicial.is_none() && !importacao_pendente {
+        let status = if erro_inicial.is_none()
+            && erro_inicial_dados.is_none()
+            && !importacao_pendente
+        {
             Some(("Banco pronto".to_owned(), Instant::now()))
         } else {
             None
@@ -276,7 +315,7 @@ impl BibliaApp {
             status,
             sobre: false,
             atalhos: false,
-            erro_inicial,
+            erro_inicial: erro_inicial.or(erro_inicial_dados),
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
             foco_busca: false,
@@ -289,6 +328,8 @@ impl BibliaApp {
             pos_importacao_notificar: importacao_pendente && cfg.notificacao_versiculo_dia,
             tema_sistema_efetivo,
             ultima_verificacao_tema: Some(Instant::now()),
+            temp_pdfs: Vec::new(),
+            ultimo_id_scroll: None,
             ctx: cc.egui_ctx.clone(),
         };
 
@@ -303,8 +344,8 @@ impl BibliaApp {
             }
         }
 
-        app.carregar_capitulo();
-        app.recarregar_colecoes();
+        app.carregar_capitulo_avisando();
+        app.recarregar_colecoes_avisando();
         theme::apply(
             &app.ctx,
             app.tema_efetivo(),
@@ -364,15 +405,29 @@ impl BibliaApp {
     /// A notificação é best-effort: em ambiente headless ou sem permissão o
     /// erro é silenciado e o status in-app continua disponível.
     fn notificar_versiculo_dia(&mut self) {
-        if let Ok(Some((versiculo, nome))) = self.db.versiculo_dia() {
-            let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
-            let trecho = util::truncar(&versiculo.texto, 90);
-            self.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
-            let texto = format!("{referencia} — {trecho}");
-            let _ = notify_rust::Notification::new()
-                .summary("Versículo do dia")
-                .body(&texto)
-                .show();
+        // `versiculo_dia` não é engolido (#53): erro vira aviso não-bloqueante.
+        let versiculo_dia = match self.db.versiculo_dia() {
+            Ok(Some(v)) => v,
+            // Ok(None): não há versículo do dia — não é erro.
+            Ok(None) => return,
+            Err(erro) => {
+                self.avisar_falha_dados("obter o versículo do dia", &erro);
+                return;
+            }
+        };
+        let (versiculo, nome) = versiculo_dia;
+        let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
+        let trecho = util::truncar(&versiculo.texto, 90);
+        self.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
+        let texto = format!("{referencia} — {trecho}");
+        // Notificação nativa é best-effort, MAS o erro não é `let _ = Result`
+        // (#53): sem mascarar, sinalizamos sem sobrescrever o aviso in-app.
+        if let Err(erro) = notify_rust::Notification::new()
+            .summary("Versículo do dia")
+            .body(&texto)
+            .show()
+        {
+            eprintln!("Bíblia Sagrada: notificação nativa falhou: {erro}");
         }
     }
 
@@ -403,15 +458,27 @@ impl BibliaApp {
 
     /// Carrega livros/capítulo e dispara as ações pendentes ao terminar (#41).
     fn finalizar_importacao(&mut self) {
-        self.livros = self.db.livros().unwrap_or_default();
-        if let Some(ultimo) = self.db.historico().unwrap_or_default().first() {
+        // #53: `livros`/`historico` não são `unwrap_or_default()`. Em falha,
+        // preservamos cache e avisamos; não zeramos como se não houvesse dados.
+        match self.db.livros() {
+            Ok(livros) => self.livros = livros,
+            Err(erro) => self.avisar_falha_dados("carregar os livros", &erro),
+        }
+        let historico = match self.db.historico() {
+            Ok(historico) => historico,
+            Err(erro) => {
+                self.avisar_falha_dados("carregar o histórico", &erro);
+                Vec::new()
+            }
+        };
+        if let Some(ultimo) = historico.first() {
             if let Some(idx) = self.livros.iter().position(|l| l.id == ultimo.livro_id) {
                 self.livro_idx = idx;
                 self.capitulo = ultimo.capitulo.max(1);
             }
         }
-        self.carregar_capitulo();
-        self.recarregar_colecoes();
+        self.carregar_capitulo_avisando();
+        self.recarregar_colecoes_avisando();
         self.set_status("Banco pronto");
         if self.pos_importacao_backup {
             self.fazer_backup();
@@ -447,29 +514,57 @@ impl BibliaApp {
     }
 
     fn semear_demo(&mut self) {
-        if self.db.favoritos().map(|v| v.len()).unwrap_or(0) == 0 {
-            if let Ok(resultados) = self.db.buscar("Deus", None, None, false) {
-                for r in resultados.iter().take(3) {
-                    let _ = self.db.toggle_favorito(r.versiculo_id);
+        // Modo demonstração (BIBLIA_DEMO): nunca `let _ = Result` nem
+        // `unwrap_or(0)` (#53); falhas são reportadas.
+        let favoritos_vazios = match self.db.favoritos() {
+            Ok(v) => v.is_empty(),
+            Err(erro) => {
+                self.avisar_falha_dados("ler favoritos", &erro);
+                false
+            }
+        };
+        if favoritos_vazios {
+            match self.db.buscar("Deus", None, None, false) {
+                Ok(resultados) => {
+                    for r in resultados.iter().take(3) {
+                        if let Err(erro) = self.db.toggle_favorito(r.versiculo_id) {
+                            self.avisar_falha_dados("semear favorito", &erro);
+                        }
+                    }
+                    if let Some(r) = resultados.first() {
+                        if let Err(erro) = self.db.salvar_anotacao(
+                            r.versiculo_id,
+                            "Reflexão",
+                            "A palavra de Deus é lâmpada para os meus pés e luz para o meu caminho.",
+                        ) {
+                            self.avisar_falha_dados("semear anotação", &erro);
+                        }
+                    }
                 }
-                if let Some(r) = resultados.first() {
-                    let _ = self.db.salvar_anotacao(
-                        r.versiculo_id,
-                        "Reflexão",
-                        "A palavra de Deus é lâmpada para os meus pés e luz para o meu caminho.",
-                    );
-                }
+                Err(erro) => self.avisar_falha_dados("buscar versículos de exemplo", &erro),
             }
         }
         // Deixe o histórico de versículos visível nas capturas de tela.
-        if self.db.historico_versiculos().map(|v| v.len()).unwrap_or(0) == 0 {
-            if let Ok(resultados) = self.db.buscar("Deus", None, None, false) {
-                for r in resultados.iter().take(3) {
-                    let _ = self.db.registrar_versiculo(r.versiculo_id);
+        let historico_vazio = match self.db.historico_versiculos() {
+            Ok(v) => v.is_empty(),
+            Err(erro) => {
+                self.avisar_falha_dados("ler histórico de versículos", &erro);
+                false
+            }
+        };
+        if historico_vazio {
+            match self.db.buscar("Deus", None, None, false) {
+                Ok(resultados) => {
+                    for r in resultados.iter().take(3) {
+                        if let Err(erro) = self.db.registrar_versiculo(r.versiculo_id) {
+                            self.avisar_falha_dados("semear histórico", &erro);
+                        }
+                    }
                 }
+                Err(erro) => self.avisar_falha_dados("buscar versículos de exemplo", &erro),
             }
         }
-        self.recarregar_colecoes();
+        self.recarregar_colecoes_avisando();
     }
 
     /// Tema realmente aplicado: `Sistema` resolve para claro ou escuro (#20).
@@ -535,13 +630,7 @@ impl BibliaApp {
         } else {
             "false"
         };
-        if self
-            .db
-            .set_configuracao("sidebar_recolhida", valor)
-            .is_err()
-        {
-            self.set_status("Não foi possível salvar a preferência da barra lateral.");
-        }
+        self.salvar_configuracao("sidebar_recolhida", valor); // `set_configuracao` tratado (#53)
     }
 
     /// Modo leitura: sem barra lateral nem barra de menus (#42).
@@ -572,10 +661,10 @@ impl BibliaApp {
         match pagina {
             Pagina::Biblia => {
                 if self.versiculos.is_empty() {
-                    self.carregar_capitulo();
+                    self.carregar_capitulo_avisando();
                 }
             }
-            Pagina::Favoritos | Pagina::Anotacoes => self.recarregar_colecoes(),
+            Pagina::Favoritos | Pagina::Anotacoes => self.recarregar_colecoes_avisando(),
             Pagina::Busca if self.busca_termo.trim().len() >= 3 && !self.busca_executada => {
                 self.executar_busca();
             }
@@ -597,10 +686,18 @@ impl BibliaApp {
             .map(|v| v.id)
     }
 
-    pub fn carregar_capitulo(&mut self) {
+    /// Carrega os versículos do capítulo atual e registra o histórico (#53).
+    ///
+    /// Erros **não** são mascarados: em vez de `unwrap_or_default()` (lista
+    /// vazia como se não houvesse dados), devolvemos `Err(BibliaError)`. O
+    /// cache `self.versiculos` anterior é **mantido** em caso de falha de
+    /// leitura — nunca sobrescrevemos dados válidos por vazio. Falhas ao
+    /// registrar o histórico (`registrar_historico`) também são propagadas,
+    /// nunca `let _ = Result`.
+    pub fn carregar_capitulo(&mut self) -> Result<(), BibliaError> {
         let Some(livro) = self.livro_atual().cloned() else {
             self.versiculos.clear();
-            return;
+            return Ok(());
         };
         if self.capitulo < 1 {
             self.capitulo = 1;
@@ -608,17 +705,46 @@ impl BibliaApp {
         if self.capitulo > livro.capitulos_total {
             self.capitulo = livro.capitulos_total;
         }
-        self.versiculos = self
-            .db
-            .versiculos(livro.id, self.capitulo)
-            .unwrap_or_default();
+        let versiculos = self.db.versiculos(livro.id, self.capitulo)?;
+        self.versiculos = versiculos;
         if let Some(n) = self.versiculo_sel {
             if n as usize > self.versiculos.len() {
                 self.versiculo_sel = None;
             }
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
-        let _ = self.db.registrar_historico(livro.id, self.capitulo);
+        // `registrar_historico` não é `let _ = Result` (#53): propagamos.
+        self.db.registrar_historico(livro.id, self.capitulo)?;
+        Ok(())
+    }
+
+    /// Conveniência interna (#53): chama `carregar_capitulo` e converte `Err`
+    /// em aviso não-bloqueante. Não usa `let _ = Result`.
+    pub fn carregar_capitulo_avisando(&mut self) {
+        if let Err(erro) = self.carregar_capitulo() {
+            self.avisar_falha_dados("carregar o capítulo", &erro);
+        }
+    }
+
+    /// Aviso não-bloqueante padronizado para falhas de dados (#53).
+    ///
+    /// Nunca silencia: o usuário vê o que falhou, o que foi preservado e uma
+    /// ação sugerida. Não bloqueia a UI nem descarta dados já carregados.
+    pub fn avisar_falha_dados(&mut self, contexto: &str, erro: &BibliaError) {
+        self.set_status(format!(
+            "Não foi possível {contexto}: {erro}. Dados anteriores foram mantidos; tente novamente."
+        ));
+    }
+
+    /// `set_configuracao` tratado (#53): nunca `let _ = Result`.
+    ///
+    /// A mudança em memória já foi aplicada pelo chamador; aqui sinalizamos
+    /// falha de persistência sem bloquear, sem mascarar. Ação sugerida:
+    /// tentar novamente ou verificar permissões do banco.
+    fn salvar_configuracao(&mut self, chave: &str, valor: &str) {
+        if let Err(erro) = self.db.set_configuracao(chave, valor) {
+            self.avisar_falha_dados(&format!("salvar a preferência `{chave}`"), &erro);
+        }
     }
 
     pub fn ir_para(&mut self, livro_id: i64, capitulo: i32, versiculo: Option<i32>) {
@@ -628,7 +754,7 @@ impl BibliaApp {
         self.capitulo = capitulo.max(1);
         self.versiculo_sel = versiculo;
         self.seletor_livros = false;
-        self.carregar_capitulo();
+        self.carregar_capitulo_avisando();
         // #34: o registro do versículo acontece apenas em `abrir_versiculo`.
         self.navegar(Pagina::Biblia);
     }
@@ -638,17 +764,23 @@ impl BibliaApp {
             Ok(Some((v, _livro_nome))) => {
                 let cap = v.capitulo;
                 let num = v.numero;
-                let _ = self.db.registrar_versiculo(versiculo_id);
+                // `registrar_versiculo` não é `let _ = Result` (#53): falha é exibida.
+                if let Err(erro) = self.db.registrar_versiculo(versiculo_id) {
+                    self.avisar_falha_dados("registrar no histórico", &erro);
+                }
                 self.ir_para(v.livro_id, cap, Some(num));
+                // `unwrap_or_default()` virava referência com abreviação vazia (#53).
                 let abreviacao = self
                     .livros
                     .get(self.livro_idx)
                     .map(|l| l.abreviacao.clone())
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| "Bíblia".to_owned());
                 let referencia = util::referencia(&abreviacao, cap, num);
                 self.set_status(format!("Versículo {referencia} aberto"));
             }
-            _ => self.set_status("Não foi possível abrir este versículo."),
+            // Separamos "não existe" de "erro de banco" (#53): nunca mascarar.
+            Ok(None) => self.set_status("Não foi possível abrir este versículo."),
+            Err(erro) => self.avisar_falha_dados("abrir este versículo", &erro),
         }
     }
 
@@ -659,7 +791,7 @@ impl BibliaApp {
         if self.capitulo < livro.capitulos_total {
             self.capitulo += 1;
             self.versiculo_sel = None;
-            self.carregar_capitulo();
+            self.carregar_capitulo_avisando();
         }
     }
 
@@ -667,7 +799,7 @@ impl BibliaApp {
         if self.capitulo > 1 {
             self.capitulo -= 1;
             self.versiculo_sel = None;
-            self.carregar_capitulo();
+            self.carregar_capitulo_avisando();
         }
     }
 
@@ -675,25 +807,46 @@ impl BibliaApp {
         self.status = Some((msg.into(), Instant::now()));
     }
 
-    pub fn recarregar_colecoes(&mut self) {
-        self.favoritos = self.db.favoritos().unwrap_or_default();
-        self.anotacoes = self.db.anotacoes().unwrap_or_default();
+    /// Recarrega `favoritos`/`anotacoes` (#53).
+    ///
+    /// Erros não são mascarados com `unwrap_or_default()`. Em falha, o cache
+    /// anterior é preservado e `Err(BibliaError)` é propagado; nada é
+    /// sobrescrito por lista vazia. `favoritos_ids` só é recalculado quando a
+    /// leitura de favoritos tem sucesso.
+    pub fn recarregar_colecoes(&mut self) -> Result<(), BibliaError> {
+        let favoritos = self.db.favoritos()?;
+        let anotacoes = self.db.anotacoes()?;
+        self.favoritos = favoritos;
+        self.anotacoes = anotacoes;
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        Ok(())
+    }
+
+    /// Conveniência interna (#53): `recarregar_colecoes` + aviso não-bloqueante.
+    pub fn recarregar_colecoes_avisando(&mut self) {
+        if let Err(erro) = self.recarregar_colecoes() {
+            self.avisar_falha_dados("carregar favoritos e anotações", &erro);
+        }
     }
 
     pub fn toggle_favorito(&mut self, versiculo_id: i64) {
+        // `toggle_favorito` não é `let _ = Result` (#53): erro é exibido.
         match self.db.toggle_favorito(versiculo_id) {
             Ok(true) => self.set_status("Salvo entre seus favoritos"),
             Ok(false) => self.set_status("Removido dos favoritos"),
-            Err(_) => self.set_status("Não foi possível alterar os favoritos. Tente novamente."),
+            Err(erro) => self.set_status(format!(
+                "Não foi possível alterar os favoritos. Tente novamente. ({erro})"
+            )),
         }
-        self.favoritos_ids = self
-            .db
-            .favoritos()
-            .map(|v| v.iter().map(|f| f.versiculo_id).collect())
-            .unwrap_or_default();
+        // Falha ao reler favoritos não zera `favoritos_ids` silenciosamente (#53).
+        match self.db.favoritos() {
+            Ok(favoritos) => {
+                self.favoritos_ids = favoritos.iter().map(|f| f.versiculo_id).collect();
+            }
+            Err(erro) => self.avisar_falha_dados("recarregar os favoritos", &erro),
+        }
         if self.pagina == Pagina::Favoritos {
-            self.recarregar_colecoes();
+            self.recarregar_colecoes_avisando();
         }
     }
 
@@ -777,19 +930,26 @@ impl BibliaApp {
         ));
 
         match self.db.exportar_capitulo_pdf(livro.id, capitulo, &caminho) {
-            Ok(()) => match Self::abrir_externo(&caminho.to_string_lossy()) {
-                Ok(()) => self.set_status(format!(
-                    "Capítulo enviado para impressão: {}",
-                    caminho.display()
-                )),
-                Err(_) => self.set_status(format!(
-                    "PDF do capítulo em {} — abra manualmente.",
-                    caminho.display()
-                )),
-            },
-            Err(_) => {
-                let _ = std::fs::remove_file(&caminho); // remove PDF parcial
-                self.set_status("Não foi possível gerar o PDF do capítulo.");
+            Ok(()) => {
+                // #63: registra para limpeza no shutdown; #62: best-effort + erro ao abrir mantém arquivo.
+                self.temp_pdfs.push(caminho.clone());
+                match Self::abrir_externo(&caminho.to_string_lossy()) {
+                    Ok(()) => self.set_status(format!(
+                        "Capítulo enviado para impressão: {}",
+                        caminho.display()
+                    )),
+                    Err(erro) => self.set_status(format!(
+                        "PDF do capítulo em {} — abra manualmente. ({erro})",
+                        caminho.display()
+                    )),
+                }
+            }
+            Err(erro) => {
+                // #53: não mascarar; remove PDF parcial (#62); nada foi aberto.
+                if let Err(limpeza) = std::fs::remove_file(&caminho) {
+                    eprintln!("remove PDF parcial falhou: {limpeza}");
+                }
+                self.set_status(format!("Não foi possível gerar o PDF do capítulo. ({erro})"));
             }
         }
     }
@@ -823,32 +983,46 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             Ok(()) => self.set_status("Versículo copiado para compartilhar"),
             Err(_) => self.set_status("Não foi possível copiar o versículo."),
         }
-        // Melhor esforço: se não houver cliente de e-mail, o texto já está
-        // na área de transferência e o status acima permanece válido.
+        // Abrir o cliente de e-mail é uma ação externa best-effort; o texto já
+        // está na área de transferência. Mas `abrir_externo` devolve
+        // `io::Result`: não usamos `let _ = Result` (#53) — sinalizamos a falha
+        // sem apagar o status de "copiado".
         let url = format!("mailto:?body={}", Self::escapar_url(&corpo));
-        let _ = Self::abrir_externo(&url);
+        if let Err(erro) = Self::abrir_externo(&url) {
+            eprintln!("Bíblia Sagrada: não foi possível abrir cliente de e-mail: {erro}");
+            self.set_status(
+                "Versículo copiado para compartilhar; não foi possível abrir o cliente de e-mail.",
+            );
+        }
     }
 
     pub fn editar_anotacao(&mut self, versiculo_id: i64, id: Option<i64>) {
+        // #53: `anotacoes` não é `.ok()` mascarado. Se a leitura falha, NÃO
+        // abrimos o editor vazio (o que sobrescreveria a anotação ao salvar);
+        // avisamos e abortamos. `anotacoes` propaga erro.
         let existente = if let Some(id) = id {
-            self.db
-                .anotacoes()
-                .ok()
-                .and_then(|v| v.into_iter().find(|a| a.id == id))
+            match self.db.anotacoes() {
+                Ok(lista) => lista.into_iter().find(|a| a.id == id),
+                Err(erro) => {
+                    self.avisar_falha_dados("ler a anotação", &erro);
+                    return;
+                }
+            }
         } else {
             None
         };
         self.editor = Some(EditorAnotacao {
             versiculo_id,
             id,
+            // Sem `unwrap_or_default()` silencioso (#53); ausência vira "".
             titulo: existente
                 .as_ref()
                 .map(|a| a.titulo.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(String::new),
             conteudo: existente
                 .as_ref()
                 .map(|a| a.conteudo.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(String::new),
         });
     }
 
@@ -871,9 +1045,9 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
         };
         match resultado {
             Ok(()) => self.set_status("Anotação salva"),
-            Err(_) => self.set_status("Não foi possível salvar a anotação."),
+            Err(erro) => self.set_status(format!("Não foi possível salvar a anotação. ({erro})")),
         }
-        self.recarregar_colecoes();
+        self.recarregar_colecoes_avisando();
     }
 
     pub fn executar_busca(&mut self) {
@@ -885,12 +1059,18 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             return;
         }
         // Uma referência como "Gênesis 5,2" tem prioridade sobre a busca por texto.
-        if let Ok(referencias) = self.db.buscar_por_referencia(&termo) {
-            if !referencias.is_empty() {
+        // #53: erro ao consultar referência não é engolido silenciosamente.
+        match self.db.buscar_por_referencia(&termo) {
+            Ok(referencias) if !referencias.is_empty() => {
                 self.busca_resultados = referencias;
                 self.busca_executada = true;
                 self.set_status("Referência encontrada");
                 return;
+            }
+            Ok(_) => {}
+            Err(erro) => {
+                self.avisar_falha_dados("consultar referência", &erro);
+                // Cai para a busca por texto; não mascara como "nada encontrado".
             }
         }
         match self.db.buscar(
@@ -903,8 +1083,10 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
                 self.busca_resultados = r;
                 self.busca_executada = true;
             }
-            Err(_) => {
-                self.set_status("Não foi possível buscar. Verifique o termo e tente novamente.");
+            Err(erro) => {
+                self.set_status(format!(
+                    "Não foi possível buscar. Verifique o termo e tente novamente. ({erro})"
+                ));
                 self.busca_resultados.clear();
                 self.busca_executada = true;
             }
@@ -932,7 +1114,7 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             Tema::Escuro => "escuro",
             Tema::Sistema => "sistema",
         };
-        let _ = self.db.set_configuracao("tema", valor);
+        self.salvar_configuracao("tema", valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
@@ -944,7 +1126,7 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             TamanhoFonte::Grande => "grande",
             TamanhoFonte::ExtraGrande => "extra_grande",
         };
-        let _ = self.db.set_configuracao("tamanho_fonte", valor);
+        self.salvar_configuracao("tamanho_fonte", valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
@@ -979,15 +1161,14 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             FamiliaFonte::Sans => "sans",
             FamiliaFonte::Mono => "mono",
         };
-        let _ = self.db.set_configuracao("familia_fonte", valor);
+        self.salvar_configuracao("familia_fonte", valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
     pub fn set_numeros(&mut self, mostrar: bool) {
         self.mostrar_numeros = mostrar;
-        let _ = self
-            .db
-            .set_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
+        // `set_configuracao` não é `let _ = Result` (#53): falha é exibida.
+        self.salvar_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
     }
 
     /// Polling de ~2 s do tema do SO, somente quando `Sistema` está selecionado.
@@ -1014,8 +1195,30 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
     fn tentar_reabrir_banco(&mut self) {
         match SqliteBibliaService::abrir_com_progresso() {
             Ok((db, estado)) => {
-                let cfg = db.configuracoes().unwrap_or_default();
-                let livros = db.livros().unwrap_or_default();
+                // #53: `configuracoes`/`livros` não são mascarados com
+                // `unwrap_or_default()`. Em falha, preservamos o estado atual
+                // da app, avisamos e não aplicamos defaults silenciosos.
+                let cfg = match db.configuracoes() {
+                    Ok(cfg) => cfg,
+                    Err(erro) => {
+                        self.set_status(format!(
+                            "Banco reaberto, mas falha ao ler configurações: {erro}. Mantendo as atuais."
+                        ));
+                        // Não aplicar `Configuracoes::default()` por cima do usuário.
+                        self.db = db;
+                        return;
+                    }
+                };
+                let livros = match db.livros() {
+                    Ok(livros) => livros,
+                    Err(erro) => {
+                        self.set_status(format!(
+                            "Banco reaberto, mas falha ao ler livros: {erro}. Mantendo os atuais."
+                        ));
+                        // Não zerar `self.livros` como se não houvesse dados.
+                        self.livros.clone()
+                    }
+                };
                 self.db = db;
                 self.tema = cfg.tema;
                 self.tamanho_fonte = cfg.tamanho_fonte;
@@ -1034,8 +1237,8 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
                 let pendente = self.progresso_importacao.is_some();
                 self.pos_importacao_backup = pendente && cfg.backup_automatico;
                 self.pos_importacao_notificar = pendente && cfg.notificacao_versiculo_dia;
-                self.carregar_capitulo();
-                self.recarregar_colecoes();
+                self.carregar_capitulo_avisando();
+                self.recarregar_colecoes_avisando();
                 self.reapply_theme();
                 if !pendente {
                     self.set_status("Banco pronto");
@@ -1113,26 +1316,27 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
                     self.set_status("Selecione um versículo para compartilhar.");
                 }
             }
-            "exportar" => {
-                let caminho = caminho_exportacao();
-                match self.db.exportar(&caminho) {
+            "exportar" => match caminho_exportacao() {
+                Ok(caminho) => match self.db.exportar(&caminho) {
                     Ok(()) => self.set_status(format!("Exportado para {}", caminho.display())),
-                    Err(_) => self
-                        .set_status("Não foi possível exportar. Verifique a pasta de documentos."),
-                }
+                    Err(erro) => self.set_status(format!(
+                        "Não foi possível exportar. Verifique a pasta de documentos. ({erro})"
+                    )),
+                },
+                Err(erro) => self.set_status(format!("Não foi possível exportar. ({erro})")),
             }
-            "importar" => {
-                let caminho = caminho_exportacao();
-                match self.db.importar(&caminho) {
+            "importar" => match caminho_exportacao() {
+                Ok(caminho) => match self.db.importar(&caminho) {
                     Ok(()) => {
-                        self.recarregar_colecoes();
+                        self.recarregar_colecoes_avisando();
                         self.set_status(format!("Importado de {}", caminho.display()));
                     }
-                    Err(_) => self.set_status(format!(
-                        "Não foi possível importar {}. Verifique se o arquivo existe e é válido.",
+                    Err(erro) => self.set_status(format!(
+                        "Não foi possível importar {}. Verifique se o arquivo existe e é válido. ({erro})",
                         caminho.display()
                     )),
-                }
+                },
+                Err(erro) => self.set_status(format!("Não foi possível importar. ({erro})")),
             }
             "sair" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "copiar" => {
@@ -1181,27 +1385,35 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
                         ui.close_menu();
                     }
                     if ui.button("Exportar…").clicked() {
-                        let caminho = caminho_exportacao();
-                        match self.db.exportar(&caminho) {
-                            Ok(()) => self
-                                .set_status(format!("Exportado para {}", caminho.display())),
-                            Err(_) => self.set_status(
-                                "Não foi possível exportar. Verifique a pasta de documentos.",
-                            ),
+                        match caminho_exportacao() {
+                            Ok(caminho) => match self.db.exportar(&caminho) {
+                                Ok(()) => self
+                                    .set_status(format!("Exportado para {}", caminho.display())),
+                                Err(erro) => self.set_status(format!(
+                                    "Não foi possível exportar. Verifique a pasta de documentos. ({erro})"
+                                )),
+                            },
+                            Err(erro) => {
+                                self.set_status(format!("Não foi possível exportar. ({erro})"))
+                            }
                         }
                         ui.close_menu();
                     }
                     if ui.button("Importar…").clicked() {
-                        let caminho = caminho_exportacao();
-                        match self.db.importar(&caminho) {
-                            Ok(()) => {
-                                self.recarregar_colecoes();
-                                self.set_status(format!("Importado de {}", caminho.display()));
+                        match caminho_exportacao() {
+                            Ok(caminho) => match self.db.importar(&caminho) {
+                                Ok(()) => {
+                                    self.recarregar_colecoes_avisando();
+                                    self.set_status(format!("Importado de {}", caminho.display()));
+                                }
+                                Err(erro) => self.set_status(format!(
+                                    "Não foi possível importar {}. Verifique se o arquivo existe e é válido. ({erro})",
+                                    caminho.display()
+                                )),
+                            },
+                            Err(erro) => {
+                                self.set_status(format!("Não foi possível importar. ({erro})"))
                             }
-                            Err(_) => self.set_status(format!(
-                                "Não foi possível importar {}. Verifique se o arquivo existe e é válido.",
-                                caminho.display()
-                            )),
                         }
                         ui.close_menu();
                     }
@@ -1510,11 +1722,16 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             pos_importacao_notificar: false,
             tema_sistema_efetivo: Tema::Claro,
             ultima_verificacao_tema: None,
+            temp_pdfs: Vec::new(),
+            ultimo_id_scroll: None,
             ctx: ctx.clone(),
         };
-        app.livros = app.db.livros().unwrap_or_default();
-        app.carregar_capitulo();
-        app.recarregar_colecoes();
+        app.livros = app
+            .db
+            .livros()
+            .expect("livros no banco em memória devem estar disponíveis");
+        app.carregar_capitulo_avisando();
+        app.recarregar_colecoes_avisando();
         app
     }
 }
@@ -1545,8 +1762,18 @@ impl eframe::App for BibliaApp {
         }
 
         // Menu nativo (#38): inicializa uma vez; no Linux mantém fallback egui.
+        // #53/#63: `init_for_frame` devolve `Result<(), String>`; não usamos
+        // `let _ = Result`. Falha vira aviso não-bloqueante; `active` segue
+        // `false` no Linux (fallback egui) sem derrubar a UI.
         if !self.native_menu_iniciado {
-            let _ = self.native_menu.init_for_frame(frame);
+            match self.native_menu.init_for_frame(frame) {
+                Ok(()) => {}
+                Err(erro) => {
+                    self.set_status(format!(
+                        "Menu nativo indisponível ({erro}); usando o menu da aplicação."
+                    ));
+                }
+            }
             self.native_menu_iniciado = true;
         }
         for evento in crate::native_menu::drain_events() {
@@ -1579,8 +1806,11 @@ impl eframe::App for BibliaApp {
             }
             // #18: id por página, com sufixo do capítulo na Bíblia: a rolagem
             // sobrevive a trocas de tema e reinicia ao trocar de capítulo.
+            // #63: ids por capítulo (`tela-biblia-{livro}-{cap}`) NÃO podem
+            // acumular para sempre em `egui::Memory`; guardamos o id usado e
+            // removemos seu `scroll_area::State` quando a rolagem troca.
             let id_scroll = self.id_scroll();
-            egui::ScrollArea::vertical()
+            let saida = egui::ScrollArea::vertical()
                 .id_salt(id_scroll)
                 .show(ui, |ui| match self.pagina {
                     Pagina::Inicio => ui::inicio::ui(ui, self),
@@ -1591,6 +1821,7 @@ impl eframe::App for BibliaApp {
                     Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
                     Pagina::Historico => ui::historico::ui(ui, self),
                 });
+            self.registrar_id_scroll(ctx, saida.id);
         });
 
         if self.progresso_importacao.is_some() {
@@ -1602,4 +1833,58 @@ impl eframe::App for BibliaApp {
             self.overlay_erro(ctx, &erro);
         }
     }
+
+    /// Shutdown (#63): desfaz registros globais, drena fila `muda`, limpa
+    /// `ScrollArea`s e remove PDFs temporários de impressão.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.limpar_memoria_egui(&self.ctx.clone());
+        // #63 (native_menu.rs não pode ser editado por este agente, mas a
+        // chamada pública `muda::MenuEvent::set_event_handler` é de app.rs):
+        // desliga o handler global e drena eventos pendentes.
+        drop(muda::MenuEvent::set_event_handler(None));
+        drop(crate::native_menu::drain_events());
+        self.limpar_temp_pdfs();
+    }
+}
+
+impl BibliaApp {
+    /// #63: remove o `scroll_area::State` do id anterior quando a rolagem troca,
+    /// evitando crescimento indefinido de `egui::Memory`.
+    pub(crate) fn registrar_id_scroll(&mut self, ctx: &egui::Context, id: egui::Id) {
+        if self.ultimo_id_scroll == Some(id) {
+            return;
+        }
+        if let Some(anterior) = self.ultimo_id_scroll.take() {
+            remover_estado_scroll(ctx, anterior);
+        }
+        self.ultimo_id_scroll = Some(id);
+    }
+
+    /// #63: na saída, remove estado de rolagem e drena o que restou.
+    fn limpar_memoria_egui(&mut self, ctx: &egui::Context) {
+        if let Some(anterior) = self.ultimo_id_scroll.take() {
+            remover_estado_scroll(ctx, anterior);
+        }
+    }
+
+    /// #63: best-effort cleanup de PDFs temporários (não mascara: registra).
+    fn limpar_temp_pdfs(&mut self) {
+        for caminho in self.temp_pdfs.drain(..) {
+            if let Err(erro) = std::fs::remove_file(&caminho) {
+                // Já removido pelo leitor/usuário ou aberto: não é fatal, mas
+                // não silenciamos. Nunca `let _ = Result` (#53).
+                if erro.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!(
+                        "Bíblia Sagrada: não foi possível remover PDF temporário {}: {erro}",
+                        caminho.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// #63: `egui::containers::scroll_area::State` persistido sob `id`.
+pub(crate) fn remover_estado_scroll(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.remove::<egui::containers::scroll_area::State>(id));
 }

@@ -500,7 +500,8 @@ fn referencia_do_versiculo(app: &BibliaApp, id: i64) -> String {
                 .iter()
                 .find(|l| l.id == v.livro_id)
                 .map(|l| l.abreviacao.clone())
-                .unwrap_or_default();
+                // Sem `unwrap_or_default()`; livro ausente vira "Bíblia".
+                .unwrap_or_else(|| "Bíblia".to_owned());
             crate::util::referencia(&abreviacao, v.capitulo, v.numero)
         }
         None => "Versículo selecionado".to_string(),
@@ -588,7 +589,12 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 }
 
 fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let stats = app.db.estatisticas().unwrap_or_default();
+    // #53: `estatisticas` não é `unwrap_or_default()`. Falha vira aviso;
+    // não mostramos zeros como se não houvesse dados.
+    let (stats, stats_erro) = match app.db.estatisticas() {
+        Ok(stats) => (stats, None),
+        Err(erro) => (crate::data::models::Estatisticas::default(), Some(erro.to_string())),
+    };
     let ultimo = stats
         .ultimo_acesso
         .as_deref()
@@ -637,6 +643,10 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     .strong()
                     .color(p.ink),
             );
+            // #53: falha de `estatisticas` é exibida, não zerada silenciosamente.
+            if let Some(msg) = &stats_erro {
+                theme::aviso_erro(ui, &format!("Estatísticas indisponíveis: {msg}"));
+            }
             theme::linha(
                 ui,
                 "Favoritos guardados",

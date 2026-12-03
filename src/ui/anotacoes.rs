@@ -147,7 +147,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 match app.db.remover_anotacao(anotacao_id) {
                     Ok(()) => {
                         app.set_status("Anotação removida.");
-                        app.recarregar_colecoes();
+                        app.recarregar_colecoes_avisando();
                     }
                     Err(e) => app.set_status(format!("Não foi possível remover a anotação: {}", e)),
                 }

@@ -23,10 +23,42 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     versiculo_do_dia(ui, app, &p);
 
-    let historico = app.db.historico().unwrap_or_default();
-    let versiculos_visitados = app.db.historico_versiculos().unwrap_or_default();
-    let favoritos = app.db.favoritos().unwrap_or_default();
-    let anotacoes = app.db.anotacoes().unwrap_or_default();
+    // #53: `historico*`/`favoritos`/`anotacoes` não são `unwrap_or_default()`.
+    // Falha de leitura vira aviso não-bloqueante; nunca lista vazia como se
+    // não houvesse dados.
+    let mut erro_leitura: Option<String> = None;
+    let historico = match app.db.historico() {
+        Ok(v) => v,
+        Err(erro) => {
+            erro_leitura = Some(format!("Histórico indisponível: {erro}"));
+            Vec::new()
+        }
+    };
+    let versiculos_visitados = match app.db.historico_versiculos() {
+        Ok(v) => v,
+        Err(erro) => {
+            erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
+            Vec::new()
+        }
+    };
+    let favoritos = match app.db.favoritos() {
+        Ok(v) => v,
+        Err(erro) => {
+            erro_leitura = Some(format!("Favoritos indisponíveis: {erro}"));
+            Vec::new()
+        }
+    };
+    let anotacoes = match app.db.anotacoes() {
+        Ok(v) => v,
+        Err(erro) => {
+            erro_leitura = Some(format!("Anotações indisponíveis: {erro}"));
+            Vec::new()
+        }
+    };
+    if let Some(msg) = &erro_leitura {
+        app.set_status(msg.clone());
+        theme::aviso_erro(ui, msg);
+    }
 
     ui.add_space(30.0);
     titulo(ui, "Continue de onde parou", &p);
@@ -266,11 +298,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             app.navegar(Pagina::Historico);
         }
         if ui.button("Nova anotação").clicked() {
+            // #53: erro propagado por `versiculo_para_anotacao`, não mascarado.
             match versiculo_para_anotacao(app) {
-                Some(id) => app.editar_anotacao(id, None),
-                None => {
+                Ok(Some(id)) => app.editar_anotacao(id, None),
+                Ok(None) => {
                     app.navegar(Pagina::Biblia);
                     app.set_status("Abra um versículo na Bíblia para escrever uma anotação.");
+                }
+                Err(erro) => {
+                    app.set_status(format!(
+                        "Não foi possível localizar um versículo para anotar: {erro}."
+                    ));
                 }
             }
         }
@@ -293,27 +331,40 @@ fn escritura(app: &BibliaApp, extra: f32) -> egui::FontId {
 /// Mesmo comportamento do botão da tela Anotações (#40): usa o versículo
 /// atual ou o mais próximo disponível — visitado recentemente, favorito,
 /// anotado e, por fim, o primeiro da Bíblia.
-fn versiculo_para_anotacao(app: &BibliaApp) -> Option<i64> {
+///
+/// #53: erros de dados NÃO são `.ok()` mascarados; propagamos
+/// `Err(BibliaError)`. `Ok(None)` = nenhum versículo disponível.
+fn versiculo_para_anotacao(app: &BibliaApp) -> Result<Option<i64>, crate::data::models::BibliaError> {
     if let Some(id) = app.versiculo_atual_id() {
-        return Some(id);
+        return Ok(Some(id));
     }
-    if let Some(h) = app.db.historico_versiculos().ok()?.first() {
-        return Some(h.versiculo_id);
+    // `historico_versiculos` propaga erro (não `.ok()`).
+    if let Some(h) = app.db.historico_versiculos()?.first() {
+        return Ok(Some(h.versiculo_id));
     }
     if let Some(f) = app.favoritos.first() {
-        return Some(f.versiculo_id);
+        return Ok(Some(f.versiculo_id));
     }
     if let Some(a) = app.anotacoes.first() {
-        return Some(a.versiculo_id);
+        return Ok(Some(a.versiculo_id));
     }
-    let livro = app.livros.first()?;
-    let versiculos = app.db.versiculos(livro.id, 1).ok()?;
-    versiculos.first().map(|v| v.id)
+    let Some(livro) = app.livros.first() else {
+        return Ok(None);
+    };
+    let versiculos = app.db.versiculos(livro.id, 1)?;
+    Ok(versiculos.first().map(|v| v.id))
 }
 
 fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
-    let Ok(Some((versiculo, nome_livro))) = app.db.versiculo_dia() else {
-        return;
+    // #53: `versiculo_dia` não é engolido. `Ok(None)` = sem versículo;
+    // `Err` = falha de dados, mostrada como aviso não-bloqueante.
+    let (versiculo, nome_livro) = match app.db.versiculo_dia() {
+        Ok(Some(v)) => v,
+        Ok(None) => return,
+        Err(erro) => {
+            theme::aviso_erro(ui, &format!("Versículo do dia indisponível: {erro}"));
+            return;
+        }
     };
     let abreviacao = app
         .livros
