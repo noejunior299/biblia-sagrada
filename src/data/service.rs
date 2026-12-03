@@ -24,9 +24,10 @@ use serde_json::{json, Value};
 /// Reexportado para quem usa `crate::data::service::EstadoImportacao`.
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
-    Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
-    HistoricoVersiculo, Livro, ReferenciaCruzada, Result, ResultadoBusca, TamanhoFonte, Tema,
-    Testamento, Versiculo, VERSAO_EXPORTACAO,
+    Anotacao, BibliaError, Configuracoes, CorFiltro, Estatisticas, FamiliaFonte, Favorito,
+    Historico, HistoricoVersiculo, Livro, OrdenarFavoritos, PlanoDia, PlanoItem, PlanoLeitura,
+    Progresso, ReferenciaCruzada, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento,
+    Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -4027,4 +4028,208 @@ mod testes {
         assert!(destino.plano_por_slug("biblia-1-ano").unwrap().is_some());
         remover_temp(&caminho);
     }
+}
+
+// ---- helpers de #58/#59 (merge final-round) ----
+const SCHEMA_V2_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS tags (
+    id INTEGER PRIMARY KEY,
+    nome TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    criado_em DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS favorito_tags (
+    favorito_id INTEGER NOT NULL REFERENCES favoritos(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (favorito_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_favorito_tags_tag ON favorito_tags(tag_id);
+CREATE TABLE IF NOT EXISTS planos_leitura (
+    id INTEGER PRIMARY KEY,
+    slug TEXT UNIQUE,
+    nome TEXT NOT NULL,
+    descricao TEXT,
+    embutido INTEGER NOT NULL DEFAULT 0,
+    total_dias INTEGER NOT NULL DEFAULT 0,
+    inicio TEXT,
+    criado_em DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS plano_itens (
+    id INTEGER PRIMARY KEY,
+    plano_id INTEGER NOT NULL REFERENCES planos_leitura(id) ON DELETE CASCADE,
+    dia INTEGER NOT NULL,
+    livro_id INTEGER NOT NULL REFERENCES livros(id),
+    capitulo INTEGER NOT NULL,
+    UNIQUE(plano_id, dia, livro_id, capitulo)
+);
+CREATE INDEX IF NOT EXISTS idx_plano_itens_plano_dia ON plano_itens(plano_id, dia);
+CREATE TABLE IF NOT EXISTS plano_progresso (
+    plano_id INTEGER NOT NULL REFERENCES planos_leitura(id) ON DELETE CASCADE,
+    dia INTEGER NOT NULL,
+    livro_id INTEGER NOT NULL REFERENCES livros(id),
+    capitulo INTEGER NOT NULL,
+    concluido_em DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (plano_id, dia, livro_id, capitulo)
+);
+CREATE INDEX IF NOT EXISTS idx_plano_progresso_plano ON plano_progresso(plano_id);
+"#;
+
+#[derive(Debug, Clone, Copy)]
+struct CapRef {
+    livro_id: i64,
+    capitulo: i32,
+}
+
+fn distribuir_capitulos(itens: &[CapRef], dias: i32) -> Vec<(i32, CapRef)> {
+    let dias = dias.max(1);
+    let total = itens.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    itens
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let dia = ((i * dias as usize) / total) as i32 + 1;
+            (dia.min(dias), *c)
+        })
+        .collect()
+}
+
+fn capitulos_selecionados(conn: &Connection, where_sql: &str) -> Result<Vec<CapRef>> {
+    let sql = format!("SELECT l.id, c.numero FROM livros l JOIN capitulos c ON c.livro_id = l.id WHERE 1=1 {where_sql} ORDER BY l.ordem, c.numero");
+    let mut stmt = conn.prepare(&sql)?;
+    let linhas = stmt.query_map([], |r| {
+        Ok(CapRef {
+            livro_id: r.get(0)?,
+            capitulo: r.get(1)?,
+        })
+    })?;
+    Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+fn migrar_v1_para_v2(conn: &Connection) -> Result<()> {
+    if !coluna_existe(conn, "favoritos", "cor")? {
+        conn.execute_batch("ALTER TABLE favoritos ADD COLUMN cor TEXT;")?;
+    }
+    conn.execute_batch(SCHEMA_V2_SQL)?;
+    Ok(())
+}
+
+fn coluna_existe(conn: &Connection, tabela: &str, coluna: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({tabela})"))?;
+    let mut linhas = stmt.query([])?;
+    while let Some(linha) = linhas.next()? {
+        let nome: String = linha.get(1)?;
+        if nome == coluna {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn hoje_iso() -> String {
+    Local::now().format("%Y-%m-%d").to_string()
+}
+fn agora_iso_local() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+fn parse_data(s: &str) -> Option<NaiveDate> {
+    let dia = s.get(0..10).unwrap_or(s);
+    NaiveDate::parse_from_str(dia, "%Y-%m-%d").ok()
+}
+
+fn plano_leitura_de(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlanoLeitura> {
+    Ok(PlanoLeitura {
+        id: r.get(0)?,
+        slug: r.get(1)?,
+        nome: r.get(2)?,
+        descricao: r.get(3)?,
+        embutido: r.get::<_, i64>(4)? != 0,
+        total_dias: r.get(5)?,
+        inicio: r.get(6)?,
+        criado_em: r.get(7)?,
+    })
+}
+fn plano_item_de(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlanoItem> {
+    Ok(PlanoItem {
+        plano_id: r.get(0)?,
+        dia: r.get(1)?,
+        livro_id: r.get(2)?,
+        capitulo: r.get(3)?,
+        livro_nome: r.get(4)?,
+        abreviacao: r.get(5)?,
+        concluido: r.get::<_, i64>(6)? != 0,
+    })
+}
+fn ordem_sql_favoritos(ordem: OrdenarFavoritos) -> &'static str {
+    match ordem {
+        OrdenarFavoritos::Recente => "f.criado_em DESC, f.id DESC",
+        OrdenarFavoritos::Antigo => "f.criado_em ASC, f.id ASC",
+        OrdenarFavoritos::Cor => "f.cor IS NULL, f.cor ASC, l.ordem, v.capitulo, v.numero, f.id",
+        OrdenarFavoritos::Tag => "(SELECT MIN(t.nome) FROM favorito_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.favorito_id = f.id) IS NULL, (SELECT MIN(t.nome) FROM favorito_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.favorito_id = f.id) ASC, l.ordem, v.capitulo, v.numero, f.id",
+        OrdenarFavoritos::Referencia => "l.ordem, v.capitulo, v.numero, f.id",
+    }
+}
+
+fn semear_planos_embutidos(conn: &Connection) -> Result<()> {
+    let total_livros: i64 = conn.query_row("SELECT COUNT(*) FROM livros", [], |r| r.get(0))?;
+    if total_livros == 0 {
+        return Ok(());
+    }
+    let todos = capitulos_selecionados(conn, "")?;
+    let at = capitulos_selecionados(conn, "AND l.testamento = 'Antigo'")?;
+    let nt = capitulos_selecionados(conn, "AND l.testamento = 'Novo'")?;
+    let sp = capitulos_selecionados(conn, "AND l.abreviacao IN ('Sl','Pv')")?;
+
+    struct Plano {
+        slug: &'static str,
+        nome: &'static str,
+        descricao: &'static str,
+        total_dias: i32,
+        itens: Vec<(i32, CapRef)>,
+    }
+    let mut planos = Vec::new();
+    planos.push(Plano {
+        slug: "biblia-1-ano",
+        nome: "Bíblia em 1 ano",
+        descricao: "Leitura de toda a Bíblia em 365 dias.",
+        total_dias: 365,
+        itens: distribuir_capitulos(&todos, 365),
+    });
+    planos.push(Plano {
+        slug: "nt-90-dias",
+        nome: "Novo Testamento em 90 dias",
+        descricao: "Leitura do Novo Testamento em 90 dias.",
+        total_dias: 90,
+        itens: distribuir_capitulos(&nt, 90),
+    });
+    planos.push(Plano {
+        slug: "salmos-proverbios",
+        nome: "Salmos e Provérbios",
+        descricao: "Salmos e Provérbios em 30 dias.",
+        total_dias: 30,
+        itens: distribuir_capitulos(&sp, 30),
+    });
+    let mut paralelo = distribuir_capitulos(&at, 365);
+    paralelo.extend(distribuir_capitulos(&nt, 365));
+    planos.push(Plano {
+        slug: "at-nt",
+        nome: "Antigo e Novo Testamento (paralelo)",
+        descricao: "AT e NT em paralelo em 365 dias.",
+        total_dias: 365,
+        itens: paralelo,
+    });
+
+    for p in &planos {
+        conn.execute("INSERT OR IGNORE INTO planos_leitura (slug, nome, descricao, embutido, total_dias, inicio) VALUES (?1,?2,?3,1,?4,?5)", params![p.slug, p.nome, p.descricao, p.total_dias, hoje_iso()])?;
+        let plano_id: i64 = conn.query_row(
+            "SELECT id FROM planos_leitura WHERE slug = ?1",
+            params![p.slug],
+            |r| r.get(0),
+        )?;
+        for (dia, cap) in &p.itens {
+            conn.execute("INSERT OR IGNORE INTO plano_itens (plano_id, dia, livro_id, capitulo) VALUES (?1,?2,?3,?4)", params![plano_id, dia, cap.livro_id, cap.capitulo])?;
+        }
+    }
+    Ok(())
 }
