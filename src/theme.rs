@@ -346,6 +346,6 @@ mod testes_contraste {
     #[test]
     fn alvo_minimo_wcag_2_5_5() {
         // WCAG 2.2 — 2.5.5 Target Size (AAA): ≥44×44 px; issue #61 exige ≥44.
-        assert!(ALVO_MINIMO >= 44.0);
+        const { assert!(ALVO_MINIMO >= 44.0) };
     }
 }

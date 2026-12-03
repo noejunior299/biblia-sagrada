@@ -484,6 +484,7 @@ impl BibliaApp {
             app.tema_efetivo(),
             app.tamanho_fonte,
             app.familia_fonte,
+            app.reduce_motion,
         );
 
         // Backup automático e aviso do versículo do dia (#31/#32). Num banco

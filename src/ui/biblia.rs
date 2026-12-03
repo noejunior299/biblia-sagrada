@@ -151,6 +151,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             );
                             let referencia = format!("Versículo {numero}: {}", v.texto);
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
+                            if selecionado {
+                                resp.scroll_to_me(Some(egui::Align::Center)); // #54
+                            }
                             if resp.clicked()
                                 || resp.has_focus()
                                     && resp.ctx.input(|i| {

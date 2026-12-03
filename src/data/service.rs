@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 /// Reexportado para quem usa `crate::data::service::EstadoImportacao`.
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
-    Anotacao, BibliaError, Configuracoes, CorFiltro, Estatisticas, FamiliaFonte, Favorito,
-    Historico, HistoricoVersiculo, Livro, OrdenarFavoritos, PlanoDia, PlanoItem, PlanoLeitura,
-    Progresso, ReferenciaCruzada, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento,
-    Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
+    Anotacao, BibliaError, Configuracoes, CorFiltro, EscopoBusca, Estatisticas, FamiliaFonte,
+    Favorito, Historico, HistoricoVersiculo, Livro, OrdenarFavoritos, Paginacao, PlanoDia,
+    PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result, ResultadoBusca, ResultadoPagina,
+    TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
