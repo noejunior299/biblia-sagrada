@@ -2,13 +2,12 @@
 //!
 //! Duas seções — capítulos lidos e versículos visitados — com busca local,
 //! ordenação simples, remoção individual e limpeza confirmada. O estado das
-//! duas listas é lido direto do banco a cada frame: depois de remover ou limpar,
-//! não há cache de UI para sincronizar.
+//! duas listas vem dos caches do app (#56): sem consulta SQLite nem `.clone()`
+//! por frame; índices filtrados evitam clonar os itens.
 
 use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
-use crate::data::models::{Historico, HistoricoVersiculo};
 use crate::theme::{self, Palette};
 
 thread_local! {
@@ -24,8 +23,6 @@ thread_local! {
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
 
-    let capitulos = app.db.historico().unwrap_or_default();
-    let versiculos = app.db.historico_versiculos().unwrap_or_default();
     let termo = TERMO.with(|t| t.borrow().clone());
 
     ui.add_space(24.0);
@@ -44,7 +41,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     // Um único estado vazio quando não há nada registrado: nunca duas
     // mensagens concorrentes nas duas seções (#30).
-    if capitulos.is_empty() && versiculos.is_empty() && termo.trim().is_empty() {
+    if app.historico.is_empty() && app.historico_versiculos.is_empty() && termo.trim().is_empty() {
         vazio(
             ui,
             app,
@@ -79,8 +76,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.label(
             egui::RichText::new(format!(
                 "{} capítulos e {} versículos",
-                capitulos.len(),
-                versiculos.len()
+                app.historico.len(),
+                app.historico_versiculos.len()
             ))
             .size(12.0)
             .color(p.ink_soft),
@@ -100,19 +97,24 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
 
     let agulha = crate::util::normalizar(campo_termo.trim());
-    let mut capitulos_filtrados: Vec<Historico> = capitulos
+    // #56: filtra por índice; nada de `.cloned()` por frame.
+    let mut capitulos_filtrados: Vec<usize> = app
+        .historico
         .iter()
-        .filter(|h| {
+        .enumerate()
+        .filter(|(_, h)| {
             agulha.is_empty()
                 || crate::util::normalizar(&h.livro_nome).contains(agulha.as_str())
                 || crate::util::normalizar(&h.abreviacao).contains(agulha.as_str())
                 || crate::util::normalizar(&h.capitulo.to_string()).contains(agulha.as_str())
         })
-        .cloned()
+        .map(|(i, _)| i)
         .collect();
-    let mut versiculos_filtrados: Vec<HistoricoVersiculo> = versiculos
+    let mut versiculos_filtrados: Vec<usize> = app
+        .historico_versiculos
         .iter()
-        .filter(|v| {
+        .enumerate()
+        .filter(|(_, v)| {
             agulha.is_empty()
                 || crate::util::normalizar(&v.livro_nome).contains(agulha.as_str())
                 || crate::util::normalizar(&v.abreviacao).contains(agulha.as_str())
@@ -124,30 +126,43 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ))
                 .contains(agulha.as_str())
         })
-        .cloned()
+        .map(|(i, _)| i)
         .collect();
 
+    // `app.historico` vem ordenado do banco; re-ordena por referência via índice.
     if ordem == 0 {
-        capitulos_filtrados.sort_by(|a, b| {
-            b.acessado_em
-                .cmp(&a.acessado_em)
-                .then_with(|| b.id.cmp(&a.id))
+        capitulos_filtrados.sort_by(|&a, &b| {
+            app.historico[b]
+                .acessado_em
+                .cmp(&app.historico[a].acessado_em)
+                .then_with(|| app.historico[b].id.cmp(&app.historico[a].id))
         });
-        versiculos_filtrados.sort_by(|a, b| {
-            b.acessado_em
-                .cmp(&a.acessado_em)
-                .then_with(|| b.id.cmp(&a.id))
+        versiculos_filtrados.sort_by(|&a, &b| {
+            app.historico_versiculos[b]
+                .acessado_em
+                .cmp(&app.historico_versiculos[a].acessado_em)
+                .then_with(|| {
+                    app.historico_versiculos[b]
+                        .id
+                        .cmp(&app.historico_versiculos[a].id)
+                })
         });
     } else {
-        capitulos_filtrados.sort_by(|a, b| {
-            a.acessado_em
-                .cmp(&b.acessado_em)
-                .then_with(|| a.id.cmp(&b.id))
+        capitulos_filtrados.sort_by(|&a, &b| {
+            app.historico[a]
+                .acessado_em
+                .cmp(&app.historico[b].acessado_em)
+                .then_with(|| app.historico[a].id.cmp(&app.historico[b].id))
         });
-        versiculos_filtrados.sort_by(|a, b| {
-            a.acessado_em
-                .cmp(&b.acessado_em)
-                .then_with(|| a.id.cmp(&b.id))
+        versiculos_filtrados.sort_by(|&a, &b| {
+            app.historico_versiculos[a]
+                .acessado_em
+                .cmp(&app.historico_versiculos[b].acessado_em)
+                .then_with(|| {
+                    app.historico_versiculos[a]
+                        .id
+                        .cmp(&app.historico_versiculos[b].id)
+                })
         });
     }
 
@@ -175,7 +190,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
 }
 
-fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &[Historico]) {
+fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &[usize]) {
     titulo(ui, "Capítulos lidos", p);
     if itens.is_empty() {
         ui.label(
@@ -186,16 +201,13 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
         return;
     }
 
-    for h in itens {
+    let mut acao: Option<(i64, i32, i64)> = None; // (livro_id, capitulo, id_remover; -1 = abrir)
+    for &i in itens {
+        let h = &app.historico[i];
         let referencia = format!("{} {}", h.abreviacao, h.capitulo);
-        let livro = h.livro_nome.clone();
         let quando = crate::util::data_relativa(&h.acessado_em);
-        let trecho = app
-            .db
-            .versiculos(h.livro_id, h.capitulo)
-            .ok()
-            .and_then(|v| v.first().map(|x| crate::util::truncar(&x.texto, 110)))
-            .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned());
+        // Trecho cacheado no app; nada de `versiculos(...)` por frame (#56).
+        let trecho = app.historico_trecho(h.livro_id, h.capitulo);
         let id = h.id;
         let livro_id = h.livro_id;
         let capitulo = h.capitulo;
@@ -207,40 +219,42 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
                 .color(p.gold),
         );
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(livro).size(12.0).color(p.ink_soft));
+            ui.label(
+                egui::RichText::new(&h.livro_nome)
+                    .size(12.0)
+                    .color(p.ink_soft),
+            );
             ui.label(egui::RichText::new(quando).size(12.0).color(p.ink_soft));
         });
         ui.label(
             egui::RichText::new(trecho)
-                .font(escritura(app, 14.0))
+                .font(escritura(14.0))
                 .color(p.ink),
         );
         ui.horizontal(|ui| {
             if ui.button("Abrir").clicked() {
-                app.ir_para(livro_id, capitulo, None);
+                acao = Some((livro_id, capitulo, -1));
             }
             if ui
                 .button(egui::RichText::new("Remover").color(p.wine))
                 .clicked()
             {
-                match app.db.remover_historico(id) {
-                    Ok(()) => app.set_status("Capítulo removido do histórico."),
-                    Err(e) => app.set_status(format!("Não foi possível remover o capítulo: {e}")),
-                }
+                acao = Some((livro_id, capitulo, id));
             }
         });
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(10.0);
     }
+    // h `&app.historico[i]` não vive além do loop.
+    match acao {
+        Some((livro_id, capitulo, -1)) => app.ir_para(livro_id, capitulo, None),
+        Some((_, _, id)) => app.remover_historico(id),
+        None => {}
+    }
 }
 
-fn secao_versiculos(
-    ui: &mut egui::Ui,
-    app: &mut BibliaApp,
-    p: &Palette,
-    itens: &[HistoricoVersiculo],
-) {
+fn secao_versiculos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &[usize]) {
     titulo(ui, "Versículos visitados", p);
     if itens.is_empty() {
         ui.label(
@@ -253,7 +267,9 @@ fn secao_versiculos(
         return;
     }
 
-    for v in itens {
+    let mut acao: Option<(i64, i64)> = None; // (versiculo_id, id_remover; -1 = abrir)
+    for &i in itens {
+        let v = &app.historico_versiculos[i];
         let referencia = crate::util::referencia(&v.abreviacao, v.capitulo, v.numero);
         let trecho = crate::util::truncar(&v.texto, 110);
         let quando = crate::util::data_relativa(&v.acessado_em);
@@ -276,26 +292,28 @@ fn secao_versiculos(
         });
         ui.label(
             egui::RichText::new(trecho)
-                .font(escritura(app, 14.0))
+                .font(escritura(14.0))
                 .color(p.ink),
         );
         ui.horizontal(|ui| {
             if ui.button("Abrir").clicked() {
-                app.abrir_versiculo(versiculo_id);
+                acao = Some((versiculo_id, -1));
             }
             if ui
                 .button(egui::RichText::new("Remover").color(p.wine))
                 .clicked()
             {
-                match app.db.remover_historico_versiculo(id) {
-                    Ok(()) => app.set_status("Versículo removido do histórico."),
-                    Err(e) => app.set_status(format!("Não foi possível remover o versículo: {e}")),
-                }
+                acao = Some((versiculo_id, id));
             }
         });
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(10.0);
+    }
+    match acao {
+        Some((versiculo_id, -1)) => app.abrir_versiculo(versiculo_id),
+        Some((_, id)) => app.remover_historico_versiculo(id),
+        None => {}
     }
 }
 
@@ -306,7 +324,7 @@ fn titulo(ui: &mut egui::Ui, texto: &str, p: &Palette) {
     ui.add_space(10.0);
 }
 
-fn escritura(_app: &BibliaApp, size: f32) -> egui::FontId {
+fn escritura(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(theme::ESCRITURA.into()))
 }
 
@@ -370,14 +388,9 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         CONFIRMAR_LIMPEZA.set(false);
     }
     if limpar {
-        match app.db.limpar_historico() {
-            Ok(()) => {
-                app.set_status("Histórico limpo.");
-                TERMO.with(|t| t.borrow_mut().clear());
-                ORDEM.set(0);
-            }
-            Err(e) => app.set_status(format!("Não foi possível limpar o histórico: {e}")),
-        }
+        app.limpar_historico();
+        TERMO.with(|t| t.borrow_mut().clear());
+        ORDEM.set(0);
         CONFIRMAR_LIMPEZA.set(false);
     }
 }

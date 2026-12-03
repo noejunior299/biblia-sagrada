@@ -57,7 +57,7 @@ fn paginas_desenham_sem_panico() {
 #[test]
 fn historico_com_apenas_versiculos_visitados() {
     let (ctx, mut app) = app_de_teste();
-    let _ = app.db.limpar_historico();
+    app.limpar_historico();
 
     let id = app
         .db
@@ -70,13 +70,15 @@ fn historico_com_apenas_versiculos_visitados() {
             .expect("registrar versículo no banco em memória");
         assert!(app.db.historico().unwrap().is_empty());
         assert_eq!(app.db.historico_versiculos().unwrap().len(), 1);
+        // #56: revalida o cache do app após mutação direta no banco.
+        app.recarregar_historico();
     }
 
     app.pagina = Pagina::Historico;
     desenhar(&ctx, &mut app, crate::ui::historico::ui);
 
     // Limpeza também precisa desenhar sem panico e não mexer nos favoritos.
-    let _ = app.db.limpar_historico();
+    app.limpar_historico();
     desenhar(&ctx, &mut app, crate::ui::historico::ui);
 }
 
@@ -121,4 +123,80 @@ fn fluxos_e_modais_desenham_sem_panico() {
     app.seletor_livros = true;
     desenhar_overlays(&ctx, &mut app);
     app.seletor_livros = false;
+}
+
+// --- #56: caches por frame invalidados em mutação -------------------------
+
+/// `versiculo_dia`: no máximo uma consulta por dia; cache por referência.
+#[test]
+fn versiculo_dia_cache() {
+    let (_ctx, mut app) = app_de_teste();
+    app.atualizar_versiculo_dia();
+    let primeiro = app.versiculo_dia().map(|(v, _)| v.id);
+    // Segunda chamada no mesmo dia não recalcula (mesma referência cacheada).
+    app.atualizar_versiculo_dia();
+    let segundo = app.versiculo_dia().map(|(v, _)| v.id);
+    assert_eq!(primeiro, segundo);
+}
+
+/// histórico cacheado e invalidado após mutação.
+#[test]
+fn historico_cache_invalidado_em_mutacao() {
+    let (_ctx, mut app) = app_de_teste();
+    app.recarregar_historico();
+    let antes = app.historico.len();
+    app.limpar_historico();
+    assert!(
+        app.historico.is_empty(),
+        "limpar revalida o cache (antes={antes})"
+    );
+}
+
+/// favoritos + estatísticas cacheados e invalidados em mutação.
+#[test]
+fn favoritos_e_estatisticas_cache_invalidado() {
+    let (_ctx, mut app) = app_de_teste();
+    let id = app
+        .db
+        .versiculos(1, 1)
+        .ok()
+        .and_then(|v| v.first().map(|v| v.id))
+        .expect("versículo inicial");
+    assert_eq!(app.estatisticas().total_favoritos, 0);
+    app.toggle_favorito(id);
+    assert_eq!(app.favoritos.len(), 1);
+    assert_eq!(app.favoritos_ids, vec![id]);
+    assert_eq!(
+        app.estatisticas().total_favoritos,
+        1,
+        "COUNT(*) recomputado após mutação"
+    );
+    app.toggle_favorito(id);
+    assert_eq!(app.estatisticas().total_favoritos, 0);
+}
+
+/// anotações cacheadas e invalidadas em mutação.
+#[test]
+fn anotacoes_cache_invalidado() {
+    let (_ctx, mut app) = app_de_teste();
+    let id = app
+        .db
+        .versiculos(1, 1)
+        .ok()
+        .and_then(|v| v.first().map(|v| v.id))
+        .expect("versículo inicial");
+    app.db.salvar_anotacao(id, "T", "C").unwrap();
+    app.recarregar_colecoes();
+    assert_eq!(app.anotacoes.len(), 1);
+    app.remover_anotacao(app.anotacoes[0].id);
+    assert!(app.anotacoes.is_empty());
+}
+
+/// configurações cacheadas e invalidadas em mutação.
+#[test]
+fn configuracoes_cache_invalidado() {
+    let (_ctx, mut app) = app_de_teste();
+    assert_eq!(app.configuracoes.formato_exportacao, "json");
+    app.set_configuracao("formato_exportacao", "txt");
+    assert_eq!(app.configuracoes.formato_exportacao, "txt");
 }

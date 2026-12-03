@@ -98,8 +98,8 @@ fn status(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     if expirado {
         app.status = None;
     }
-    let mensagem = app.status.as_ref().map(|(m, _)| m.clone());
-    if let Some(mensagem) = mensagem {
+    // #56: borrows `&app.status`, sem `.clone()` por frame.
+    if let Some(mensagem) = app.status.as_ref().map(|(m, _)| m.as_str()) {
         egui::Window::new("status")
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0))
             .title_bar(false)
@@ -119,7 +119,8 @@ fn status(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 }
 
 fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let livros: Vec<Livro> = app.livros.clone();
+    // #56: por referência; sem `app.livros.clone()` por frame.
+    let livros = &app.livros;
     let mut fecha = false;
     let mut abrir: Option<(i64, i32)> = None;
 
@@ -169,15 +170,15 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 
             // `normalizar` remove acentos: "exodo" encontra "Êxodo",
             // "cantico" encontra "Cântico" e "1jo" encontra "1Jo".
+            // #56: `Vec<&Livro>`, sem `.cloned()`.
             let agulha = crate::util::normalizar(termo.trim());
-            let filtrados: Vec<Livro> = livros
+            let filtrados: Vec<&Livro> = livros
                 .iter()
                 .filter(|l| {
                     agulha.is_empty()
                         || crate::util::normalizar(&l.nome).contains(agulha.as_str())
                         || crate::util::normalizar(&l.abreviacao).contains(agulha.as_str())
                 })
-                .cloned()
                 .collect();
 
             let atual = SELETOR_LIVRO
@@ -307,7 +308,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 
 fn coluna(
     ui: &mut egui::Ui,
-    livros: &[Livro],
+    livros: &[&Livro],
     testamento: Testamento,
     titulo: &str,
     selecionado: Option<i64>,
@@ -568,7 +569,8 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         cancelar = true;
     }
     if abrir {
-        let termo = app.referencia_termo.clone();
+        // Sem `.clone()`: tira o termo, consulta e restaura.
+        let termo = std::mem::take(&mut app.referencia_termo);
         if app.abrir_referencia(&termo) {
             ERRO_REFERENCIA.with(|e| e.borrow_mut().clear());
             app.dialogo_referencia = false;
@@ -579,6 +581,7 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     "Não encontramos essa referência. Tente um livro e um capítulo.".to_string();
             });
         }
+        app.referencia_termo = termo;
     }
     if cancelar {
         app.dialogo_referencia = false;
@@ -588,12 +591,20 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 }
 
 fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let stats = app.db.estatisticas().unwrap_or_default();
-    let ultimo = stats
-        .ultimo_acesso
-        .as_deref()
-        .map(crate::util::data_relativa)
-        .unwrap_or_else(|| "ainda sem leitura".to_string());
+    // #56: `estatisticas()` cacheadas; `COUNT(*)` não roda por frame.
+    let (total_favoritos, total_anotacoes, capitulos_visitados, ultimo) = {
+        let stats = app.estatisticas();
+        (
+            stats.total_favoritos,
+            stats.total_anotacoes,
+            stats.capitulos_visitados,
+            stats
+                .ultimo_acesso
+                .as_deref()
+                .map(crate::util::data_relativa)
+                .unwrap_or_else(|| "ainda sem leitura".to_string()),
+        )
+    };
 
     let resposta = egui::containers::Modal::new(egui::Id::new("sobre"))
         .frame(moldura(p))
@@ -637,22 +648,12 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     .strong()
                     .color(p.ink),
             );
-            theme::linha(
-                ui,
-                "Favoritos guardados",
-                &stats.total_favoritos.to_string(),
-                p,
-            );
-            theme::linha(
-                ui,
-                "Anotações escritas",
-                &stats.total_anotacoes.to_string(),
-                p,
-            );
+            theme::linha(ui, "Favoritos guardados", &total_favoritos.to_string(), p);
+            theme::linha(ui, "Anotações escritas", &total_anotacoes.to_string(), p);
             theme::linha(
                 ui,
                 "Capítulos visitados",
-                &stats.capitulos_visitados.to_string(),
+                &capitulos_visitados.to_string(),
                 p,
             );
             theme::linha(ui, "Última leitura", &ultimo, p);

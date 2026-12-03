@@ -46,17 +46,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
     );
     ui.add_space(12.0);
-    ui.horizontal_wrapped(|ui| {
-        let livros: Vec<(i64, String)> =
-            app.livros.iter().map(|l| (l.id, l.nome.clone())).collect();
-        let mut livro = app.busca_livro;
-        let mut testamento = app.busca_testamento;
-        let mut exata = app.busca_exata;
-        let mut mudou = false;
+    // #56: `Vec<(i64, &str)>`; sem `.clone()` por frame.
+    let livros: Vec<(i64, &str)> = app.livros.iter().map(|l| (l.id, l.nome.as_str())).collect();
+    let mut mudou = false;
+    let mut livro = app.busca_livro;
+    let mut testamento = app.busca_testamento;
+    let mut exata = app.busca_exata;
 
+    ui.horizontal_wrapped(|ui| {
         let selecionado = livro
             .and_then(|id| livros.iter().find(|(i, _)| *i == id))
-            .map(|(_, n)| n.clone())
+            .map(|(_, n)| (*n).to_owned())
             .unwrap_or_else(|| "Todos os livros".to_string());
         // O texto dos itens é explícito: o `override_text_color` global não
         // deve decidir a cor dos nomes de livros dentro do popup.
@@ -79,9 +79,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 for (id, nome) in &livros {
                     let ativo = livro == Some(*id);
                     let rotulo = if ativo {
-                        egui::RichText::new(nome.as_str()).color(p.gold).strong()
+                        egui::RichText::new(*nome).color(p.gold).strong()
                     } else {
-                        egui::RichText::new(nome.as_str()).color(p.ink)
+                        egui::RichText::new(*nome).color(p.ink)
                     };
                     if ui.selectable_label(ativo, rotulo).clicked() {
                         livro = Some(*id);
@@ -133,21 +133,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             exata = false;
             mudou = true;
         }
-
-        if mudou {
-            app.busca_livro = livro;
-            app.busca_testamento = testamento;
-            app.busca_exata = exata;
-            agendar(app);
-        }
     });
+    // #56: aplica após liberar o borrow de `app.livros`.
+    if mudou {
+        app.busca_livro = livro;
+        app.busca_testamento = testamento;
+        app.busca_exata = exata;
+        agendar(app);
+    }
 
     ui.add_space(20.0);
     ui.separator();
     ui.add_space(14.0);
 
     let termo = app.busca_termo.trim().to_string();
-    let resultados = app.busca_resultados.clone();
+    // #56: por referência; sem `app.busca_resultados.clone()`.
+    let resultados = &app.busca_resultados;
 
     if termo.chars().count() < 3 {
         ui.label(
@@ -177,7 +178,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         );
         ui.add_space(10.0);
 
-        for r in &resultados {
+        // #56: ações adiadas; `resultados` emprestado de `app`.
+        let mut acao: Option<(u8, i64)> = None; // 0=abrir,1=favorito,2=anotar
+        for r in resultados {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(crate::util::referencia(
@@ -205,7 +208,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Ler").clicked() {
-                    app.abrir_versiculo(r.versiculo_id);
+                    acao = Some((0, r.versiculo_id));
                 }
                 let favorito = app.favoritos_ids.contains(&r.versiculo_id);
                 let rotulo = if favorito {
@@ -214,15 +217,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     "Favoritar"
                 };
                 if ui.button(rotulo).clicked() {
-                    app.toggle_favorito(r.versiculo_id);
+                    acao = Some((1, r.versiculo_id));
                 }
                 if ui.button("Anotar").clicked() {
-                    app.editar_anotacao(r.versiculo_id, None);
+                    acao = Some((2, r.versiculo_id));
                 }
             });
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(10.0);
+        }
+        // libera o borrow antes de mutar `app`.
+        match acao {
+            Some((0, id)) => app.abrir_versiculo(id),
+            Some((1, id)) => app.toggle_favorito(id),
+            Some((2, id)) => app.editar_anotacao(id, None),
+            _ => {}
         }
     }
     ui.add_space(24.0);

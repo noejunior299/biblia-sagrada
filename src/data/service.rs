@@ -1425,6 +1425,23 @@ impl SqliteBibliaService {
         checkpoint_wal(&self.conn)?;
         Ok(())
     }
+
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` explícito (#65/#43).
+    ///
+    /// Trunca o `-wal` sem alterar `synchronous`. Devolve o `Result` para
+    /// chamadores que precisam saber se truncou.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        checkpoint_wal(&self.conn)
+    }
+}
+
+/// Encerramento best-effort (#65): trunca o `-wal` ao soltar o serviço, sem
+/// propagar erros (nada resta a fazer num `drop`). Bancos em memória e conexões
+/// somente-leitura ignoram silenciosamente.
+impl Drop for SqliteBibliaService {
+    fn drop(&mut self) {
+        let _ = checkpoint_wal(&self.conn);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2149,6 +2166,31 @@ mod testes {
             "biblia-sagrada-{}-{nanos}-{id}-{nome}",
             std::process::id()
         ))
+    }
+
+    /// #65: `impl Drop` trunca o `-wal` (`wal_checkpoint(TRUNCATE)`).
+    #[test]
+    fn drop_faz_wal_checkpoint_truncate() {
+        let caminho = caminho_temp("drop-wal");
+        remover_temp(&caminho);
+        {
+            let s = SqliteBibliaService::open_path(&caminho).unwrap();
+            // Gera trabalho no `-wal` (modo WAL ativo no banco em arquivo).
+            s.salvar_anotacao(1, "WAL", "gera entradas no -wal")
+                .unwrap();
+            s.toggle_favorito(1).unwrap();
+            let wal = std::path::PathBuf::from(format!("{}-wal", caminho.display()));
+            // antes do drop pode haver `-wal`; o que importa é o estado após `drop`.
+            let _ = std::fs::metadata(&wal);
+        } // <-- `drop(s)` roda `PRAGMA wal_checkpoint(TRUNCATE)`.
+
+        let wal = std::path::PathBuf::from(format!("{}-wal", caminho.display()));
+        let tamanho_wal = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert!(
+            tamanho_wal == 0 || !wal.exists(),
+            "após drop, `-wal` deveria estar truncado/ausente, tem {tamanho_wal} bytes"
+        );
+        remover_temp(&caminho);
     }
 
     fn remover_temp(caminho: &std::path::Path) {

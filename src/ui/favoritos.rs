@@ -57,7 +57,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
 
     let termo = app.favoritos_termo.trim().to_lowercase();
-    let mut itens: Vec<Favorito> = app
+    // #56: `Vec<&Favorito>`, sem `.cloned()` por frame.
+    let mut itens: Vec<&Favorito> = app
         .favoritos
         .iter()
         .filter(|f| {
@@ -68,7 +69,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .to_lowercase()
                     .contains(termo.as_str())
         })
-        .cloned()
         .collect();
     if ordem == 0 {
         itens.sort_by(|a, b| b.criado_em.cmp(&a.criado_em));
@@ -106,14 +106,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         return;
     }
 
-    let corpo = egui::FontId::new(
-        app.tamanho_fonte.px() + 2.0,
-        egui::FontFamily::Name(theme::ESCRITURA.into()),
-    );
+    let corpo_tamanho = app.tamanho_fonte.px() + 2.0;
+    // #56: `&str`, sem `.clone()`; `FontId` construído por uso; ações adiadas.
+    let mut acao: Option<(u8, i64)> = None; // 0=ler,1=copiar,2=remover
     for f in &itens {
         let id = f.versiculo_id;
         let referencia = crate::util::referencia(&f.abreviacao, f.capitulo, f.versiculo_numero);
-        let texto = f.texto.clone();
         let quando = crate::util::data_relativa(&f.criado_em);
 
         ui.label(
@@ -122,23 +120,35 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .strong()
                 .color(p.gold),
         );
-        ui.label(egui::RichText::new(texto).font(corpo.clone()).color(p.ink));
+        ui.label(
+            egui::RichText::new(f.texto.as_str())
+                .font(egui::FontId::new(
+                    corpo_tamanho,
+                    egui::FontFamily::Name(theme::ESCRITURA.into()),
+                ))
+                .color(p.ink),
+        );
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(quando).size(12.0).color(p.ink_soft));
             if ui.button("Ler").clicked() {
-                app.abrir_versiculo(id);
+                acao = Some((0, id));
             }
             if ui.button("Copiar").clicked() {
-                app.copiar(id);
+                acao = Some((1, id));
             }
             if ui.button("Remover").clicked() {
-                app.toggle_favorito(id);
-                app.recarregar_colecoes();
+                acao = Some((2, id));
             }
         });
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(12.0);
+    }
+    match acao {
+        Some((0, id)) => app.abrir_versiculo(id),
+        Some((1, id)) => app.copiar(id),
+        Some((2, id)) => app.toggle_favorito(id),
+        _ => {}
     }
     ui.add_space(24.0);
 }

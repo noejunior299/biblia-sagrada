@@ -62,7 +62,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
 
     let termo = app.anotacoes_termo.trim().to_lowercase();
-    let mut itens: Vec<Anotacao> = app
+    // #56: `Vec<&Anotacao>`, sem `.cloned()` por frame.
+    let mut itens: Vec<&Anotacao> = app
         .anotacoes
         .iter()
         .filter(|a| {
@@ -72,7 +73,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 || a.texto.to_lowercase().contains(termo.as_str())
                 || a.livro_nome.to_lowercase().contains(termo.as_str())
         })
-        .cloned()
         .collect();
     if ordem == 0 {
         itens.sort_by(|a, b| b.atualizado_em.cmp(&a.atualizado_em));
@@ -110,16 +110,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         return;
     }
 
+    // #56: `&str`, sem `.clone()`; ações adiadas.
+    let mut acao: Option<(u8, i64, i64)> = None; // 0=editar,1=ver,2=remover; (_,versiculo,anotacao)
     for a in &itens {
         let versiculo_id = a.versiculo_id;
         let anotacao_id = a.id;
-        let titulo = a.titulo.clone();
         let referencia = crate::util::referencia(&a.abreviacao, a.capitulo, a.versiculo_numero);
         let trecho = crate::util::truncar(&a.texto, 150);
         let conteudo = crate::util::truncar(&a.conteudo, 180);
         let quando = crate::util::data_relativa(&a.atualizado_em);
 
-        ui.label(egui::RichText::new(titulo).size(15.0).strong().color(p.ink));
+        ui.label(
+            egui::RichText::new(a.titulo.as_str())
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(referencia)
@@ -138,24 +144,26 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.label(egui::RichText::new(conteudo).size(13.0).color(p.ink));
         ui.horizontal(|ui| {
             if ui.button("Editar").clicked() {
-                app.editar_anotacao(versiculo_id, Some(anotacao_id));
+                acao = Some((0, versiculo_id, anotacao_id));
             }
             if ui.button("Ver versículo").clicked() {
-                app.abrir_versiculo(versiculo_id);
+                acao = Some((1, versiculo_id, anotacao_id));
             }
             if ui.button("Remover").clicked() {
-                match app.db.remover_anotacao(anotacao_id) {
-                    Ok(()) => {
-                        app.set_status("Anotação removida.");
-                        app.recarregar_colecoes();
-                    }
-                    Err(e) => app.set_status(format!("Não foi possível remover a anotação: {}", e)),
-                }
+                acao = Some((2, versiculo_id, anotacao_id));
             }
         });
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(12.0);
+    }
+    match acao {
+        Some((0, versiculo_id, anotacao_id)) => {
+            app.editar_anotacao(versiculo_id, Some(anotacao_id))
+        }
+        Some((1, versiculo_id, _)) => app.abrir_versiculo(versiculo_id),
+        Some((2, _, anotacao_id)) => app.remover_anotacao(anotacao_id),
+        _ => {}
     }
     ui.add_space(24.0);
 }

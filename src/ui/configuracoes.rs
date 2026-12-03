@@ -104,15 +104,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
 
     ui.add_space(12.0);
-    let cfg = app.db.configuracoes().unwrap_or_default();
-    let mut notificacao = cfg.notificacao_versiculo_dia;
+    // #56: configurações cacheadas no app; sem consulta SQLite por frame.
+    let mut notificacao = app.configuracoes.notificacao_versiculo_dia;
     if ui
         .checkbox(&mut notificacao, "Avisar o versículo do dia ao abrir")
         .clicked()
     {
-        let _ = app
-            .db
-            .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string());
+        app.set_configuracao("notificacao_versiculo_dia", &notificacao.to_string());
     }
     ui.label(
         egui::RichText::new("Tradução ativa: King James em Português (KJA)")
@@ -124,14 +122,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(26.0);
     secao(ui, "Dados", &p);
-    let mut backup = cfg.backup_automatico;
+    let mut backup = app.configuracoes.backup_automatico;
     if ui
         .checkbox(&mut backup, "Backup automático do banco")
         .clicked()
     {
-        let _ = app
-            .db
-            .set_configuracao("backup_automatico", &backup.to_string());
+        app.set_configuracao("backup_automatico", &backup.to_string());
         if backup {
             match app.db.fazer_backup_automatico() {
                 Ok(Some(caminho)) => {
@@ -156,10 +152,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .size(12.0)
             .color(p.ink_soft),
     );
-    let formato_atual = cfg.formato_exportacao.clone();
+    // Sem `.clone()` por frame: compara sem segurar o borrow sobre `app`.
     ui.horizontal_wrapped(|ui| {
         for (chave, nome) in [("json", "JSON"), ("txt", "TXT"), ("pdf", "PDF")] {
-            let ativo = formato_atual == chave;
+            let ativo = app.configuracoes.formato_exportacao.as_str() == chave;
             let botao = egui::Button::new(egui::RichText::new(nome).color(if ativo {
                 p.gold
             } else {
@@ -167,7 +163,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }))
             .fill(if ativo { p.gold_wash } else { p.surface });
             if ui.add(botao).clicked() {
-                let _ = app.db.set_configuracao("formato_exportacao", chave);
+                app.set_configuracao("formato_exportacao", chave);
             }
         }
     });
@@ -176,11 +172,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         if let Some(pai) = caminho.parent() {
             let _ = std::fs::create_dir_all(pai);
         }
-        let formato = app
-            .db
-            .configuracoes()
-            .map(|c| c.formato_exportacao)
-            .unwrap_or_else(|_| "json".to_string());
+        let formato = app.configuracoes.formato_exportacao.clone();
         let destino = match formato.as_str() {
             "txt" => caminho.with_extension("txt"),
             "pdf" => caminho.with_extension("pdf"),
@@ -223,28 +215,26 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(10.0);
-    let stats = app.db.estatisticas().unwrap_or_default();
-    let ultimo = stats
-        .ultimo_acesso
-        .as_deref()
-        .map(crate::util::data_relativa)
-        .unwrap_or_else(|| "ainda sem leitura".to_string());
-    theme::linha(
-        ui,
-        "Favoritos guardados",
-        &stats.total_favoritos.to_string(),
-        &p,
-    );
-    theme::linha(
-        ui,
-        "Anotações escritas",
-        &stats.total_anotacoes.to_string(),
-        &p,
-    );
+    // #56: `estatisticas()` cacheadas; `COUNT(*)` não roda por frame.
+    let (total_favoritos, total_anotacoes, capitulos_visitados, ultimo) = {
+        let stats = app.estatisticas();
+        (
+            stats.total_favoritos,
+            stats.total_anotacoes,
+            stats.capitulos_visitados,
+            stats
+                .ultimo_acesso
+                .as_deref()
+                .map(crate::util::data_relativa)
+                .unwrap_or_else(|| "ainda sem leitura".to_string()),
+        )
+    };
+    theme::linha(ui, "Favoritos guardados", &total_favoritos.to_string(), &p);
+    theme::linha(ui, "Anotações escritas", &total_anotacoes.to_string(), &p);
     theme::linha(
         ui,
         "Capítulos visitados",
-        &stats.capitulos_visitados.to_string(),
+        &capitulos_visitados.to_string(),
         &p,
     );
     theme::linha(ui, "Última leitura", &ultimo, &p);

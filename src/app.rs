@@ -1,11 +1,13 @@
 //! Estado global e comportamentos do aplicativo.
 
 use crate::data::models::{
-    BibliaError, Configuracoes, EstadoImportacao, FamiliaFonte, ResultadoBusca, TamanhoFonte, Tema,
+    BibliaError, Configuracoes, EstadoImportacao, Estatisticas, FamiliaFonte, Historico,
+    HistoricoVersiculo, ResultadoBusca, TamanhoFonte, Tema, Versiculo,
 };
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
 use eframe::egui;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -210,6 +212,26 @@ pub struct BibliaApp {
     tema_sistema_efetivo: Tema,
     ultima_verificacao_tema: Option<Instant>,
     ctx: egui::Context,
+    // --- Caches por frame (#56) -------------------------------------------
+    //
+    // Antes, cada página reconsultava o SQLite (e clonava o resultado) a cada
+    // repaint. Agora os dados são lidos uma vez e revalidados só em mutação;
+    // a UI lê por referência, sem `.clone()` por frame.
+    /// Últimos 20 capítulos (`historico()`), invalidado em mutação.
+    pub historico: Vec<Historico>,
+    /// Últimos 20 versículos visitados (`historico_versiculos()`).
+    pub historico_versiculos: Vec<HistoricoVersiculo>,
+    /// Trecho (1ª linha truncada) do primeiro versículo de cada capítulo em
+    /// `historico`, para a página Histórico sem `versiculos(...)` por frame.
+    historico_trechos: HashMap<(i64, i32), String>,
+    /// Snapshot das configurações (`configuracoes()`), invalidado em mutação.
+    pub configuracoes: Configuracoes,
+    /// `versiculo_dia`, recalculado no máximo uma vez por dia por sessão.
+    versiculo_dia_cache: Option<(Versiculo, String)>,
+    /// Dia (`Local::today`) do cálculo em `versiculo_dia_cache`.
+    versiculo_dia_dia: Option<chrono::NaiveDate>,
+    /// `estatisticas()`, invalidado em mutação; `COUNT(*)` não roda por frame.
+    estatisticas_cache: Option<Estatisticas>,
 }
 
 impl BibliaApp {
@@ -290,6 +312,13 @@ impl BibliaApp {
             tema_sistema_efetivo,
             ultima_verificacao_tema: Some(Instant::now()),
             ctx: cc.egui_ctx.clone(),
+            historico: Vec::new(),
+            historico_versiculos: Vec::new(),
+            historico_trechos: HashMap::new(),
+            configuracoes: cfg.clone(),
+            versiculo_dia_cache: None,
+            versiculo_dia_dia: None,
+            estatisticas_cache: None,
         };
 
         // Sem importação pendente, restaura a última leitura normalmente.
@@ -364,9 +393,16 @@ impl BibliaApp {
     /// A notificação é best-effort: em ambiente headless ou sem permissão o
     /// erro é silenciado e o status in-app continua disponível.
     fn notificar_versiculo_dia(&mut self) {
-        if let Ok(Some((versiculo, nome))) = self.db.versiculo_dia() {
-            let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
-            let trecho = util::truncar(&versiculo.texto, 90);
+        // #56: usa o `versiculo_dia` cacheado (no máximo uma consulta/dia).
+        // Extrai strings próprias antes de mutar `self`.
+        self.atualizar_versiculo_dia();
+        let dados = self.versiculo_dia().map(|(versiculo, nome)| {
+            (
+                util::referencia(nome, versiculo.capitulo, versiculo.numero),
+                util::truncar(&versiculo.texto, 90),
+            )
+        });
+        if let Some((referencia, trecho)) = dados {
             self.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
             let texto = format!("{referencia} — {trecho}");
             let _ = notify_rust::Notification::new()
@@ -403,6 +439,8 @@ impl BibliaApp {
 
     /// Carrega livros/capítulo e dispara as ações pendentes ao terminar (#41).
     fn finalizar_importacao(&mut self) {
+        // #56: dados base mudaram; invalida `versiculo_dia`/`estatisticas`.
+        self.invalidar_caches_dados();
         self.livros = self.db.livros().unwrap_or_default();
         if let Some(ultimo) = self.db.historico().unwrap_or_default().first() {
             if let Some(idx) = self.livros.iter().position(|l| l.id == ultimo.livro_id) {
@@ -470,6 +508,8 @@ impl BibliaApp {
             }
         }
         self.recarregar_colecoes();
+        self.recarregar_historico();
+        self.invalidar_caches_dados();
     }
 
     /// Tema realmente aplicado: `Sistema` resolve para claro ou escuro (#20).
@@ -598,19 +638,22 @@ impl BibliaApp {
     }
 
     pub fn carregar_capitulo(&mut self) {
-        let Some(livro) = self.livro_atual().cloned() else {
+        // Sem `.cloned()` por frame: lê só os campos necessários por valor (#56).
+        let Some((livro_id, capitulos_total)) =
+            self.livro_atual().map(|l| (l.id, l.capitulos_total))
+        else {
             self.versiculos.clear();
             return;
         };
         if self.capitulo < 1 {
             self.capitulo = 1;
         }
-        if self.capitulo > livro.capitulos_total {
-            self.capitulo = livro.capitulos_total;
+        if self.capitulo > capitulos_total {
+            self.capitulo = capitulos_total;
         }
         self.versiculos = self
             .db
-            .versiculos(livro.id, self.capitulo)
+            .versiculos(livro_id, self.capitulo)
             .unwrap_or_default();
         if let Some(n) = self.versiculo_sel {
             if n as usize > self.versiculos.len() {
@@ -618,7 +661,9 @@ impl BibliaApp {
             }
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
-        let _ = self.db.registrar_historico(livro.id, self.capitulo);
+        let _ = self.db.registrar_historico(livro_id, self.capitulo);
+        // #56: histórico cacheado é revalidado após a mutação.
+        self.recarregar_historico();
     }
 
     pub fn ir_para(&mut self, livro_id: i64, capitulo: i32, versiculo: Option<i32>) {
@@ -640,12 +685,16 @@ impl BibliaApp {
                 let num = v.numero;
                 let _ = self.db.registrar_versiculo(versiculo_id);
                 self.ir_para(v.livro_id, cap, Some(num));
-                let abreviacao = self
-                    .livros
-                    .get(self.livro_idx)
-                    .map(|l| l.abreviacao.clone())
-                    .unwrap_or_default();
-                let referencia = util::referencia(&abreviacao, cap, num);
+                let referencia = {
+                    let abreviacao = self
+                        .livros
+                        .get(self.livro_idx)
+                        .map(|l| l.abreviacao.as_str())
+                        .unwrap_or_default();
+                    util::referencia(abreviacao, cap, num)
+                };
+                // #56: `historico_versiculos` cacheado revalidado após a mutação.
+                self.recarregar_historico();
                 self.set_status(format!("Versículo {referencia} aberto"));
             }
             _ => self.set_status("Não foi possível abrir este versículo."),
@@ -653,10 +702,11 @@ impl BibliaApp {
     }
 
     pub fn proximo_capitulo(&mut self) {
-        let Some(livro) = self.livro_atual().cloned() else {
+        // Sem `.cloned()` por frame: lê só `capitulos_total` por valor (#56).
+        let Some(capitulos_total) = self.livro_atual().map(|l| l.capitulos_total) else {
             return;
         };
-        if self.capitulo < livro.capitulos_total {
+        if self.capitulo < capitulos_total {
             self.capitulo += 1;
             self.versiculo_sel = None;
             self.carregar_capitulo();
@@ -675,10 +725,121 @@ impl BibliaApp {
         self.status = Some((msg.into(), Instant::now()));
     }
 
+    /// Revalida os caches por frame (#56): favoritos + anotações + estatísticas.
     pub fn recarregar_colecoes(&mut self) {
         self.favoritos = self.db.favoritos().unwrap_or_default();
         self.anotacoes = self.db.anotacoes().unwrap_or_default();
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        self.estatisticas_cache = None;
+    }
+
+    /// Revalida os caches de histórico por frame (#56), inclusive os trechos.
+    pub fn recarregar_historico(&mut self) {
+        self.historico = self.db.historico().unwrap_or_default();
+        self.historico_versiculos = self.db.historico_versiculos().unwrap_or_default();
+        self.historico_trechos.clear();
+        for h in &self.historico {
+            let trecho = self
+                .db
+                .versiculos(h.livro_id, h.capitulo)
+                .ok()
+                .and_then(|v| v.first().map(|x| util::truncar(&x.texto, 110)))
+                .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned());
+            self.historico_trechos
+                .insert((h.livro_id, h.capitulo), trecho);
+        }
+        self.estatisticas_cache = None;
+    }
+
+    /// Trecho cacheado do primeiro versículo de um capítulo no histórico (#56).
+    pub fn historico_trecho(&self, livro_id: i64, capitulo: i32) -> &str {
+        self.historico_trechos
+            .get(&(livro_id, capitulo))
+            .map(String::as_str)
+            .unwrap_or("Abra o capítulo para ler o texto.")
+    }
+
+    /// Remove um capítulo do histórico e revalida o cache (#30/#56).
+    pub fn remover_historico(&mut self, id: i64) {
+        match self.db.remover_historico(id) {
+            Ok(()) => self.set_status("Capítulo removido do histórico."),
+            Err(e) => self.set_status(format!("Não foi possível remover o capítulo: {e}")),
+        }
+        self.recarregar_historico();
+    }
+
+    /// Remove um versículo visitado e revalida o cache (#30/#56).
+    pub fn remover_historico_versiculo(&mut self, id: i64) {
+        match self.db.remover_historico_versiculo(id) {
+            Ok(()) => self.set_status("Versículo removido do histórico."),
+            Err(e) => self.set_status(format!("Não foi possível remover o versículo: {e}")),
+        }
+        self.recarregar_historico();
+    }
+
+    /// Limpa o histórico e revalida o cache (#30/#56).
+    pub fn limpar_historico(&mut self) {
+        match self.db.limpar_historico() {
+            Ok(()) => self.set_status("Histórico limpo."),
+            Err(e) => self.set_status(format!("Não foi possível limpar o histórico: {e}")),
+        }
+        self.recarregar_historico();
+    }
+
+    /// Remove uma anotação e revalida o cache (#56).
+    pub fn remover_anotacao(&mut self, id: i64) {
+        match self.db.remover_anotacao(id) {
+            Ok(()) => {
+                self.set_status("Anotação removida.");
+                self.recarregar_colecoes();
+            }
+            Err(e) => self.set_status(format!("Não foi possível remover a anotação: {}", e)),
+        }
+    }
+
+    /// `set_configuracao` no banco + revalida o cache de configurações (#56).
+    pub fn set_configuracao(&mut self, chave: &str, valor: &str) {
+        if self.db.set_configuracao(chave, valor).is_ok() {
+            self.configuracoes = self.db.configuracoes().unwrap_or_default();
+        }
+    }
+
+    /// `estatisticas()` cacheadas; `COUNT(*)` não roda por frame (#56).
+    pub fn estatisticas(&mut self) -> &Estatisticas {
+        if self.estatisticas_cache.is_none() {
+            self.estatisticas_cache = Some(self.db.estatisticas().unwrap_or_default());
+        }
+        self.estatisticas_cache
+            .get_or_insert_with(Estatisticas::default)
+    }
+
+    /// Garante que `versiculo_dia` esteja cacheado (no máximo uma consulta por
+    /// dia por sessão; recalcula ao virar o dia e após troca de dados) (#56).
+    pub fn atualizar_versiculo_dia(&mut self) {
+        let hoje = chrono::Local::now().date_naive();
+        if self.versiculo_dia_dia != Some(hoje) {
+            self.versiculo_dia_cache = self.db.versiculo_dia().ok().flatten();
+            self.versiculo_dia_dia = Some(hoje);
+        }
+    }
+
+    /// `versiculo_dia` cacheado por referência; chame `atualizar_versiculo_dia`
+    /// antes (ou use `app.versiculo_dia()` onde houver `&mut self`) (#56).
+    pub fn versiculo_dia(&self) -> Option<&(Versiculo, String)> {
+        self.versiculo_dia_cache.as_ref()
+    }
+
+    /// id do `versiculo_dia` cacheado para os menus (#56).
+    fn versiculo_dia_menu(&mut self) -> Option<i64> {
+        self.atualizar_versiculo_dia();
+        self.versiculo_dia().map(|(v, _)| v.id)
+    }
+
+    /// Invalida `versiculo_dia`/`estatisticas` (dados base mudaram) (#56).
+    fn invalidar_caches_dados(&mut self) {
+        self.versiculo_dia_dia = None;
+        self.versiculo_dia_cache = None;
+        self.estatisticas_cache = None;
     }
 
     pub fn toggle_favorito(&mut self, versiculo_id: i64) {
@@ -687,14 +848,8 @@ impl BibliaApp {
             Ok(false) => self.set_status("Removido dos favoritos"),
             Err(_) => self.set_status("Não foi possível alterar os favoritos. Tente novamente."),
         }
-        self.favoritos_ids = self
-            .db
-            .favoritos()
-            .map(|v| v.iter().map(|f| f.versiculo_id).collect())
-            .unwrap_or_default();
-        if self.pagina == Pagina::Favoritos {
-            self.recarregar_colecoes();
-        }
+        // Revalida favoritos + estatísticas a partir do banco (#56).
+        self.recarregar_colecoes();
     }
 
     pub fn copiar(&mut self, versiculo_id: i64) {
@@ -756,14 +911,15 @@ impl BibliaApp {
 
     /// Gera o PDF A4 do capítulo atual e o abre no leitor/impressor do SO (#42).
     pub fn imprimir_capitulo(&mut self) {
-        let Some(livro) = self.livro_atual().cloned() else {
+        // Sem `.cloned()` por frame: lê só `id` por valor (#56).
+        let Some(livro_id) = self.livro_atual().map(|l| l.id) else {
             self.set_status("Abra um capítulo antes de imprimir.");
             return;
         };
         let capitulo = self.capitulo.max(1);
         let caminho =
-            std::env::temp_dir().join(format!("biblia-sagrada-{}-{}.pdf", livro.id, capitulo));
-        match self.db.exportar_capitulo_pdf(livro.id, capitulo, &caminho) {
+            std::env::temp_dir().join(format!("biblia-sagrada-{livro_id}-{capitulo}.pdf"));
+        match self.db.exportar_capitulo_pdf(livro_id, capitulo, &caminho) {
             Ok(()) => match Self::abrir_externo(&caminho.to_string_lossy()) {
                 Ok(()) => self.set_status(format!(
                     "Capítulo enviado para impressão: {}",
@@ -802,10 +958,8 @@ impl BibliaApp {
 
     pub fn editar_anotacao(&mut self, versiculo_id: i64, id: Option<i64>) {
         let existente = if let Some(id) = id {
-            self.db
-                .anotacoes()
-                .ok()
-                .and_then(|v| v.into_iter().find(|a| a.id == id))
+            // #56: anotações cacheadas no app; sem reconsulta.
+            self.anotacoes.iter().find(|a| a.id == id)
         } else {
             None
         };
@@ -903,7 +1057,7 @@ impl BibliaApp {
             Tema::Escuro => "escuro",
             Tema::Sistema => "sistema",
         };
-        let _ = self.db.set_configuracao("tema", valor);
+        self.set_configuracao("tema", valor);
         self.reapply_theme();
     }
 
@@ -915,7 +1069,7 @@ impl BibliaApp {
             TamanhoFonte::Grande => "grande",
             TamanhoFonte::ExtraGrande => "extra_grande",
         };
-        let _ = self.db.set_configuracao("tamanho_fonte", valor);
+        self.set_configuracao("tamanho_fonte", valor);
         self.reapply_theme();
     }
 
@@ -950,15 +1104,13 @@ impl BibliaApp {
             FamiliaFonte::Sans => "sans",
             FamiliaFonte::Mono => "mono",
         };
-        let _ = self.db.set_configuracao("familia_fonte", valor);
+        self.set_configuracao("familia_fonte", valor);
         self.reapply_theme();
     }
 
     pub fn set_numeros(&mut self, mostrar: bool) {
         self.mostrar_numeros = mostrar;
-        let _ = self
-            .db
-            .set_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
+        self.set_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
     }
 
     /// Polling de ~2 s do tema do SO, somente quando `Sistema` está selecionado.
@@ -1001,6 +1153,7 @@ impl BibliaApp {
                     self.ultima_verificacao_tema = Some(Instant::now());
                 }
                 self.erro_inicial = None;
+                self.invalidar_caches_dados();
                 self.progresso_importacao = progresso_de(&estado);
                 let pendente = self.progresso_importacao.is_some();
                 self.pos_importacao_backup = pendente && cfg.backup_automatico;
@@ -1096,7 +1249,10 @@ impl BibliaApp {
                 let caminho = caminho_exportacao();
                 match self.db.importar(&caminho) {
                     Ok(()) => {
+                        // #56: `importar` troca dados base; revalida todos os caches.
+                        self.invalidar_caches_dados();
                         self.recarregar_colecoes();
+                        self.recarregar_historico();
                         self.set_status(format!("Importado de {}", caminho.display()));
                     }
                     Err(_) => self.set_status(format!(
@@ -1128,10 +1284,9 @@ impl BibliaApp {
             "historico" => self.navegar(Pagina::Historico),
             "configuracoes" => self.navegar(Pagina::Configuracoes),
             "referencia" => self.dialogo_referencia = true,
-            "versiculo_dia" => match self.db.versiculo_dia() {
-                Ok(Some((versiculo, _))) => self.abrir_versiculo(versiculo.id),
-                Ok(None) => self.set_status("Não há versículos disponíveis."),
-                Err(_) => self.set_status("Não foi possível consultar o versículo do dia."),
+            "versiculo_dia" => match self.versiculo_dia_menu() {
+                Some(id) => self.abrir_versiculo(id),
+                None => self.set_status("Não há versículos disponíveis."),
             },
             "atalhos" => self.atalhos = true,
             "sobre" => self.sobre = true,
@@ -1166,7 +1321,10 @@ impl BibliaApp {
                         let caminho = caminho_exportacao();
                         match self.db.importar(&caminho) {
                             Ok(()) => {
+                                // #56: `importar` troca dados base; revalida todos os caches.
+                                self.invalidar_caches_dados();
                                 self.recarregar_colecoes();
+                                self.recarregar_historico();
                                 self.set_status(format!("Importado de {}", caminho.display()));
                             }
                             Err(_) => self.set_status(format!(
@@ -1265,12 +1423,9 @@ impl BibliaApp {
                         ui.close_menu();
                     }
                     if ui.button("Versículo do dia").clicked() {
-                        match self.db.versiculo_dia() {
-                            Ok(Some((versiculo, _))) => self.abrir_versiculo(versiculo.id),
-                            Ok(None) => self.set_status("Não há versículos disponíveis."),
-                            Err(_) => {
-                                self.set_status("Não foi possível consultar o versículo do dia.")
-                            }
+                        match self.versiculo_dia_menu() {
+                            Some(id) => self.abrir_versiculo(id),
+                            None => self.set_status("Não há versículos disponíveis."),
                         }
                         ui.close_menu();
                     }
@@ -1482,6 +1637,13 @@ impl BibliaApp {
             tema_sistema_efetivo: Tema::Claro,
             ultima_verificacao_tema: None,
             ctx: ctx.clone(),
+            historico: Vec::new(),
+            historico_versiculos: Vec::new(),
+            historico_trechos: HashMap::new(),
+            configuracoes: cfg,
+            versiculo_dia_cache: None,
+            versiculo_dia_dia: None,
+            estatisticas_cache: None,
         };
         app.livros = app.db.livros().unwrap_or_default();
         app.carregar_capitulo();
@@ -1491,6 +1653,16 @@ impl BibliaApp {
 }
 
 impl eframe::App for BibliaApp {
+    /// Encerramento: `PRAGMA wal_checkpoint(TRUNCATE)` best-effort (#65/#43).
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.db.checkpoint_wal();
+    }
+
+    /// `save` é chamado antes de persistir/encerrar: trunca o `-wal` (#65).
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        let _ = self.db.checkpoint_wal();
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
@@ -1569,8 +1741,12 @@ impl eframe::App for BibliaApp {
         } else {
             ui::overlays::ui(ctx, self);
         }
-        if let Some(erro) = self.erro_inicial.clone() {
+        // #56: sem `.clone()` por frame; `mem::take` + restauração condicional.
+        if let Some(erro) = self.erro_inicial.take() {
             self.overlay_erro(ctx, &erro);
+            if self.erro_inicial.is_none() {
+                self.erro_inicial = Some(erro);
+            }
         }
     }
 }

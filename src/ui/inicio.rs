@@ -1,11 +1,27 @@
+//! Tela inicial (#33/#30/#32).
+//!
+//! #56: lê os caches do app por referência (sem consulta SQLite nem `.clone()`
+//! por frame) e aplica ações do usuário *após* renderizar, evitando conflitos
+//! de borrow sem clonar dados.
+
 use chrono::{Local, Timelike};
 use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
 use crate::theme::{self, Palette};
 
+/// Ação adiada coletada durante a renderização (#56).
+enum InicioAcao {
+    IrPara(i64, i32),
+    AbrirVersiculo(i64),
+    Navegar(Pagina),
+    EditarAnotacao(i64, Option<i64>),
+    NovaAnotacaoInicio,
+}
+
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
+    let mut acao: Option<InicioAcao> = None;
 
     ui.add_space(28.0);
     ui.label(
@@ -21,12 +37,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     );
     ui.add_space(26.0);
 
-    versiculo_do_dia(ui, app, &p);
+    versiculo_do_dia(ui, app, &p, &mut acao);
 
-    let historico = app.db.historico().unwrap_or_default();
-    let versiculos_visitados = app.db.historico_versiculos().unwrap_or_default();
-    let favoritos = app.db.favoritos().unwrap_or_default();
-    let anotacoes = app.db.anotacoes().unwrap_or_default();
+    // #56: caches do app por referência — sem consulta SQLite por frame.
+    let historico = &app.historico;
+    let versiculos_visitados = &app.historico_versiculos;
+    let favoritos = &app.favoritos;
+    let anotacoes = &app.anotacoes;
 
     ui.add_space(30.0);
     titulo(ui, "Continue de onde parou", &p);
@@ -43,8 +60,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .color(p.ink_soft),
             );
             ui.add_space(6.0);
+            let (livro_id, capitulo) = (h.livro_id, h.capitulo);
             if ui.button("Continuar leitura").clicked() {
-                app.ir_para(h.livro_id, h.capitulo, None);
+                acao = Some(InicioAcao::IrPara(livro_id, capitulo));
             }
         }
         None => match versiculos_visitados.first() {
@@ -66,8 +84,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .color(p.ink_soft),
                 );
                 ui.add_space(6.0);
+                let versiculo_id = v.versiculo_id;
                 if ui.button("Continuar leitura").clicked() {
-                    app.abrir_versiculo(v.versiculo_id);
+                    acao = Some(InicioAcao::AbrirVersiculo(versiculo_id));
                 }
             }
             None => {
@@ -80,7 +99,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 );
                 ui.add_space(6.0);
                 if ui.button("Abrir a Bíblia").clicked() {
-                    app.navegar(Pagina::Biblia);
+                    acao = Some(InicioAcao::Navegar(Pagina::Biblia));
                 }
             }
         },
@@ -88,8 +107,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(28.0);
     titulo(ui, "Leitura recente", &p);
-    let capitulos_recentes: Vec<_> = historico.iter().skip(1).take(4).collect();
-    let usar_versiculos = capitulos_recentes.is_empty();
+    let capitulos_recentes = historico.iter().skip(1).take(4);
+    let usar_versiculos = historico.iter().skip(1).take(4).next().is_none();
     if !usar_versiculos {
         for h in capitulos_recentes {
             let rotulo = format!(
@@ -98,8 +117,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 h.capitulo,
                 crate::util::data_relativa(&h.acessado_em)
             );
+            let (livro_id, capitulo) = (h.livro_id, h.capitulo);
             if ui.button(rotulo).clicked() {
-                app.ir_para(h.livro_id, h.capitulo, None);
+                acao = Some(InicioAcao::IrPara(livro_id, capitulo));
             }
         }
     } else if !versiculos_visitados.is_empty() {
@@ -111,8 +131,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 crate::util::referencia(&h.abreviacao, h.capitulo, h.numero),
                 crate::util::data_relativa(&h.acessado_em)
             );
+            let versiculo_id = h.versiculo_id;
             if ui.button(rotulo).clicked() {
-                app.abrir_versiculo(h.versiculo_id);
+                acao = Some(InicioAcao::AbrirVersiculo(versiculo_id));
             }
         }
     } else {
@@ -159,7 +180,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             .button(egui::RichText::new("Abrir").color(p.ink))
                             .clicked()
                         {
-                            app.abrir_versiculo(id);
+                            acao = Some(InicioAcao::AbrirVersiculo(id));
                         }
                     });
                 });
@@ -202,8 +223,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .size(12.0)
                         .color(p.ink_soft),
                 );
+                let versiculo_id = f.versiculo_id;
                 if ui.button("Ler").clicked() {
-                    app.abrir_versiculo(f.versiculo_id);
+                    acao = Some(InicioAcao::AbrirVersiculo(versiculo_id));
                 }
             });
         }
@@ -237,8 +259,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .size(12.0)
                     .color(p.gold),
                 );
+                let (versiculo_id, anotacao_id) = (a.versiculo_id, a.id);
                 if ui.button("Abrir").clicked() {
-                    app.editar_anotacao(a.versiculo_id, Some(a.id));
+                    acao = Some(InicioAcao::EditarAnotacao(versiculo_id, Some(anotacao_id)));
                 }
             });
         }
@@ -249,33 +272,45 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.horizontal_wrapped(|ui| {
         if ui.button("Continuar leitura").clicked() {
             if let Some(h) = historico.first() {
-                app.ir_para(h.livro_id, h.capitulo, None);
+                acao = Some(InicioAcao::IrPara(h.livro_id, h.capitulo));
             } else if let Some(v) = versiculos_visitados.first() {
-                app.abrir_versiculo(v.versiculo_id);
+                acao = Some(InicioAcao::AbrirVersiculo(v.versiculo_id));
             } else {
-                app.navegar(Pagina::Biblia);
+                acao = Some(InicioAcao::Navegar(Pagina::Biblia));
             }
         }
         if ui.button("Buscar versículo").clicked() {
-            app.navegar(Pagina::Busca);
+            acao = Some(InicioAcao::Navegar(Pagina::Busca));
         }
         if ui.button("Ver favoritos").clicked() {
-            app.navegar(Pagina::Favoritos);
+            acao = Some(InicioAcao::Navegar(Pagina::Favoritos));
         }
         if ui.button("Ver histórico").clicked() {
-            app.navegar(Pagina::Historico);
+            acao = Some(InicioAcao::Navegar(Pagina::Historico));
         }
         if ui.button("Nova anotação").clicked() {
-            match versiculo_para_anotacao(app) {
-                Some(id) => app.editar_anotacao(id, None),
-                None => {
-                    app.navegar(Pagina::Biblia);
-                    app.set_status("Abra um versículo na Bíblia para escrever uma anotação.");
-                }
-            }
+            acao = Some(InicioAcao::NovaAnotacaoInicio);
         }
     });
     ui.add_space(28.0);
+
+    // #56: aplica ações após liberar os borrows dos caches.
+    match acao {
+        Some(InicioAcao::IrPara(livro_id, capitulo)) => app.ir_para(livro_id, capitulo, None),
+        Some(InicioAcao::AbrirVersiculo(id)) => app.abrir_versiculo(id),
+        Some(InicioAcao::Navegar(pagina)) => app.navegar(pagina),
+        Some(InicioAcao::EditarAnotacao(versiculo_id, anotacao_id)) => {
+            app.editar_anotacao(versiculo_id, anotacao_id)
+        }
+        Some(InicioAcao::NovaAnotacaoInicio) => match versiculo_para_anotacao(app) {
+            Some(id) => app.editar_anotacao(id, None),
+            None => {
+                app.navegar(Pagina::Biblia);
+                app.set_status("Abra um versículo na Bíblia para escrever uma anotação.");
+            }
+        },
+        None => {}
+    }
 }
 
 fn titulo(ui: &mut egui::Ui, texto: &str, p: &Palette) {
@@ -297,7 +332,8 @@ fn versiculo_para_anotacao(app: &BibliaApp) -> Option<i64> {
     if let Some(id) = app.versiculo_atual_id() {
         return Some(id);
     }
-    if let Some(h) = app.db.historico_versiculos().ok()?.first() {
+    // #56: histórico cacheado, sem consulta SQLite.
+    if let Some(h) = app.historico_versiculos.first() {
         return Some(h.versiculo_id);
     }
     if let Some(f) = app.favoritos.first() {
@@ -311,18 +347,30 @@ fn versiculo_para_anotacao(app: &BibliaApp) -> Option<i64> {
     versiculos.first().map(|v| v.id)
 }
 
-fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
-    let Ok(Some((versiculo, nome_livro))) = app.db.versiculo_dia() else {
+fn versiculo_do_dia(
+    ui: &mut egui::Ui,
+    app: &mut BibliaApp,
+    p: &Palette,
+    acao: &mut Option<InicioAcao>,
+) {
+    // #56: `versiculo_dia` cacheado; no máximo uma consulta por dia.
+    app.atualizar_versiculo_dia();
+    let Some((versiculo, nome_livro)) = app.versiculo_dia() else {
         return;
     };
-    let abreviacao = app
-        .livros
-        .iter()
-        .find(|l| l.id == versiculo.livro_id)
-        .map(|l| l.abreviacao.clone())
-        .unwrap_or(nome_livro);
-    let referencia = crate::util::referencia(&abreviacao, versiculo.capitulo, versiculo.numero);
+    // Lê por referência; aplica `abrir_versiculo` após renderizar (sem `.clone()`).
     let id = versiculo.id;
+    let referencia = {
+        let abreviacao = app
+            .livros
+            .iter()
+            .find(|l| l.id == versiculo.livro_id)
+            .map(|l| l.abreviacao.as_str())
+            .unwrap_or(nome_livro);
+        crate::util::referencia(abreviacao, versiculo.capitulo, versiculo.numero)
+    };
+    let texto = versiculo.texto.as_str();
+    let tamanho = app.tamanho_fonte.px() + 4.0;
 
     let topo = ui.cursor().min.y;
     let esquerda = ui.cursor().min.x;
@@ -336,8 +384,11 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
             );
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new(&versiculo.texto)
-                    .font(escritura(app, 4.0))
+                egui::RichText::new(texto)
+                    .font(egui::FontId::new(
+                        tamanho,
+                        egui::FontFamily::Name(theme::ESCRITURA.into()),
+                    ))
                     .color(p.ink),
             );
             ui.add_space(8.0);
@@ -350,7 +401,7 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
                 )
                 .clicked()
             {
-                app.abrir_versiculo(id);
+                *acao = Some(InicioAcao::AbrirVersiculo(id));
             }
         });
     });
