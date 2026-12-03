@@ -1252,9 +1252,11 @@ impl SqliteBibliaService {
         crate::data::export::escrever_pdf(caminho, &titulo, &linhas)
     }
 
-    /// Copia o banco para `backups/` com rotação de 7 arquivos (#31).
-    /// Retorna `None` quando o banco é em memória. Quem decide se o backup
-    /// automático está ligado é o chamador (`BibliaApp`), via configurações.
+    /// Faz um backup íntegro em `backups/` com timestamp e rotação de
+    /// `backup::RETENCAO_BACKUPS` arquivos (#31/#51). **Não usa `fs::copy`**:
+    /// delega a `data::backup` (checkpoint `wal_checkpoint(TRUNCATE)` +
+    /// `VACUUM INTO` + `PRAGMA integrity_check` + temp + rename atômico +
+    /// rotação que preserva íntegro). Retorna `None` quando não há `biblia.db`.
     pub fn fazer_backup_automatico(&self) -> Result<Option<std::path::PathBuf>> {
         let Some(dir) = dirs::data_local_dir() else {
             return Ok(None);
@@ -1265,28 +1267,20 @@ impl SqliteBibliaService {
             return Ok(None);
         }
         let backups = dir.join("backups");
-        std::fs::create_dir_all(&backups)?;
-        let destino = backups.join(format!(
-            "biblia-{}.db",
-            chrono::Local::now().format("%Y-%m-%d")
-        ));
-        std::fs::copy(&origem, &destino)?;
-
-        let mut arquivos: Vec<_> = std::fs::read_dir(&backups)?
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name().to_string_lossy().starts_with("biblia-")
-                    && e.path().extension().is_some_and(|ext| ext == "db")
-            })
-            .collect();
-        arquivos.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-        while arquivos.len() > 7 {
-            if let Some(antigo) = arquivos.first() {
-                let _ = std::fs::remove_file(antigo.path());
-            }
-            arquivos.remove(0);
-        }
+        let destino = crate::data::backup::fazer_backup(
+            &self.conn,
+            &backups,
+            crate::data::backup::RETENCAO_BACKUPS,
+        )?;
         Ok(Some(destino))
+    }
+
+    /// Lista backups `biblia-*.db`, do mais antigo ao mais novo (#51).
+    pub fn listar_backups(&self) -> Result<Vec<std::path::PathBuf>> {
+        let Some(dir) = dirs::data_local_dir() else {
+            return Ok(Vec::new());
+        };
+        crate::data::backup::listar_backups(&dir.join("biblia-sagrada").join("backups"))
     }
 
     /// Importa um arquivo produzido por [`Self::exportar`] (#23).

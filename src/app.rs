@@ -761,8 +761,21 @@ impl BibliaApp {
             return;
         };
         let capitulo = self.capitulo.max(1);
-        let caminho =
-            std::env::temp_dir().join(format!("biblia-sagrada-{}-{}.pdf", livro.id, capitulo));
+
+        // #62: pasta dedicada + nome único + best-effort cleanup + sem remover
+        // antes do visualizador terminar + erro ao abrir mantém o arquivo.
+        let pasta = std::env::temp_dir().join("biblia-sagrada-print");
+        let _ = std::fs::create_dir_all(&pasta);
+        limpar_pdfs_impressao(&pasta);
+
+        let caminho = pasta.join(format!(
+            "biblia-sagrada-{}-{}-{}-{}.pdf",
+            livro.id,
+            capitulo,
+            chrono::Local::now().format("%Y%m%d-%H%M%S%.3f"),
+            std::process::id()
+        ));
+
         match self.db.exportar_capitulo_pdf(livro.id, capitulo, &caminho) {
             Ok(()) => match Self::abrir_externo(&caminho.to_string_lossy()) {
                 Ok(()) => self.set_status(format!(
@@ -774,9 +787,25 @@ impl BibliaApp {
                     caminho.display()
                 )),
             },
-            Err(_) => self.set_status("Não foi possível gerar o PDF do capítulo."),
+            Err(_) => {
+                let _ = std::fs::remove_file(&caminho); // remove PDF parcial
+                self.set_status("Não foi possível gerar o PDF do capítulo.");
+            }
         }
     }
+
+/// best-effort cleanup de `biblia-sagrada-*.pdf` antigos na pasta dedicada
+/// de impressão (#62). A remoção acontece só na próxima chamada; nunca remove
+/// o arquivo atual; erros ignorados (ex.: visualizador com arquivo aberto).
+fn limpar_pdfs_impressao(pasta: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(pasta) else { return };
+    for entrada in rd.filter_map(std::result::Result::ok) {
+        let nome = entrada.file_name().to_string_lossy().into_owned();
+        if nome.starts_with("biblia-sagrada-") && nome.ends_with(".pdf") {
+            let _ = std::fs::remove_file(entrada.path());
+        }
+    }
+}
 
     /// Copia texto + referência e abre as opções de compartilhamento (#42).
     pub fn compartilhar_versiculo(&mut self, versiculo_id: i64) {
