@@ -24,8 +24,25 @@ thread_local! {
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
 
-    let capitulos = app.db.historico().unwrap_or_default();
-    let versiculos = app.db.historico_versiculos().unwrap_or_default();
+    // #53: `historico*` não são `unwrap_or_default()`. Em falha, avisamos e
+    // NÃO mostramos "histórico vazio" como se não houvesse dados.
+    let mut erro_leitura: Option<String> = None;
+    let capitulos = match app.db.historico() {
+        Ok(v) => v,
+        Err(erro) => {
+            app.set_status(format!("Não foi possível ler o histórico: {erro}."));
+            erro_leitura = Some(format!("Histórico indisponível: {erro}"));
+            Vec::new()
+        }
+    };
+    let versiculos = match app.db.historico_versiculos() {
+        Ok(v) => v,
+        Err(erro) => {
+            app.set_status(format!("Não foi possível ler os versículos visitados: {erro}."));
+            erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
+            Vec::new()
+        }
+    };
     let termo = TERMO.with(|t| t.borrow().clone());
 
     ui.add_space(24.0);
@@ -42,9 +59,15 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     );
     ui.add_space(18.0);
 
+    // #53: falha de leitura ≠ histórico vazio. Mostramos aviso não-bloqueante
+    // e nunca renderizamos estado vazio como se não houvesse dados.
+    if let Some(msg) = &erro_leitura {
+        theme::aviso_erro(ui, msg);
+    }
+
     // Um único estado vazio quando não há nada registrado: nunca duas
     // mensagens concorrentes nas duas seções (#30).
-    if capitulos.is_empty() && versiculos.is_empty() && termo.trim().is_empty() {
+    if erro_leitura.is_none() && capitulos.is_empty() && versiculos.is_empty() && termo.trim().is_empty() {
         vazio(
             ui,
             app,
@@ -190,12 +213,14 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
         let referencia = format!("{} {}", h.abreviacao, h.capitulo);
         let livro = h.livro_nome.clone();
         let quando = crate::util::data_relativa(&h.acessado_em);
-        let trecho = app
-            .db
-            .versiculos(h.livro_id, h.capitulo)
-            .ok()
-            .and_then(|v| v.first().map(|x| crate::util::truncar(&x.texto, 110)))
-            .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned());
+        // #53: erro de leitura do versículo não é `.ok()` mascarado.
+        let trecho = match app.db.versiculos(h.livro_id, h.capitulo) {
+            Ok(v) => v
+                .first()
+                .map(|x| crate::util::truncar(&x.texto, 110))
+                .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned()),
+            Err(erro) => format!("(não foi possível ler o texto: {erro})"),
+        };
         let id = h.id;
         let livro_id = h.livro_id;
         let capitulo = h.capitulo;

@@ -133,7 +133,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
             if ui.button("Remover").clicked() {
                 app.toggle_favorito(id);
-                app.recarregar_colecoes();
+                app.recarregar_colecoes_avisando();
             }
         });
         ui.add_space(8.0);
