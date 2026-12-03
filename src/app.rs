@@ -131,6 +131,8 @@ pub enum Pagina {
     Configuracoes,
     /// Histórico de capítulos e versículos visitados (#30).
     Historico,
+    /// Página limpa do versículo do dia, pronta para ler capítulo e compartilhar.
+    VersiculoDia,
 }
 
 impl Pagina {
@@ -143,6 +145,7 @@ impl Pagina {
             "anotacoes" | "anotações" | "notes" => Some(Self::Anotacoes),
             "configuracoes" | "configurações" | "settings" => Some(Self::Configuracoes),
             "historico" | "histórico" | "history" => Some(Self::Historico),
+            "versiculo_dia" | "versículo-do-dia" | "versiculo-do-dia" => Some(Self::VersiculoDia),
             _ => None,
         }
     }
@@ -156,6 +159,7 @@ impl Pagina {
             Self::Anotacoes => "Anotações",
             Self::Configuracoes => "Configurações",
             Self::Historico => "Histórico",
+            Self::VersiculoDia => "Versículo do dia",
         }
     }
 }
@@ -304,6 +308,8 @@ pub struct BibliaApp {
     pub reduce_motion: bool,
     /// Escala global da interface (zoom egui); ≥200% suportado (#61).
     pub escala_global: f32,
+    /// Rola até o versículo selecionado só uma vez após navegar; depois rolagem livre.
+    pub scroll_pendente: bool,
     /// `Ctrl+K` pede ao campo de busca que assuma o foco (#21).
     pub foco_busca: bool,
     /// Barra lateral recolhida pelo usuário (#42).
@@ -438,6 +444,7 @@ impl BibliaApp {
             native_menu_iniciado: false,
             reduce_motion: cfg.reduce_motion,
             escala_global: cfg.escala_global.clamp(0.5, 3.0),
+            scroll_pendente: false,
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.
@@ -892,6 +899,7 @@ impl BibliaApp {
         }
         self.capitulo = capitulo.max(1);
         self.versiculo_sel = versiculo;
+        self.scroll_pendente = versiculo.is_some();
         self.seletor_livros = false;
         // Navegação fecha o painel de referências cruzadas (#57).
         self.referencias_cruzadas_versiculo = None;
@@ -1840,6 +1848,7 @@ impl BibliaApp {
             Pagina::Anotacoes => "tela-anotacoes".to_owned(),
             Pagina::Configuracoes => "tela-configuracoes".to_owned(),
             Pagina::Historico => "tela-historico".to_owned(),
+            Pagina::VersiculoDia => "tela-versiculo-do-dia".to_owned(),
         }
     }
 
@@ -2020,6 +2029,7 @@ impl BibliaApp {
             native_menu_iniciado: false,
             reduce_motion: false,
             escala_global: 1.0,
+            scroll_pendente: false,
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.
@@ -2174,6 +2184,7 @@ impl eframe::App for BibliaApp {
                 Pagina::Anotacoes => ui::anotacoes::ui(ui, self),
                 Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
                 Pagina::Historico => ui::historico::ui(ui, self),
+                Pagina::VersiculoDia => ui::versiculo_dia::ui(ui, self),
             });
             self.rolagem = output.state.offset;
             self.registrar_id_scroll(ctx, output.id);

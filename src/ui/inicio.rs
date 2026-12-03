@@ -375,7 +375,6 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         .map(|l| l.abreviacao.clone())
         .unwrap_or(nome_livro);
     let referencia = crate::util::referencia(&abreviacao, versiculo.capitulo, versiculo.numero);
-    let id = versiculo.id;
 
     let topo = ui.cursor().min.y;
     let esquerda = ui.cursor().min.x;
@@ -403,7 +402,8 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
                 )
                 .clicked()
             {
-                app.abrir_versiculo(id);
+                // Abre página limpa do versículo do dia (rolagem livre).
+                app.navegar(Pagina::VersiculoDia);
             }
         });
     });

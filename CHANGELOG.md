@@ -6,6 +6,18 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.3]
+
+### Corrigido — rolagem do versículo do dia
+
+- O versículo do dia abre uma página limpa (`Versículo do dia`), com o texto
+  em destaque, referência, ações de ler capítulo, copiar e favoritar.
+- A rolagem automática até o versículo acontece **uma única vez** ao navegar
+  (referência, busca, histórico). Depois disso o usuário rola livremente, sem
+  ser puxado de volta a cada quadro.
+- `Ir para referência` continua rolando até o versículo na página da Bíblia.
+
+
 ### #58 / #59 — Fase 1 (schema + API + testes); Fase 2 documentada
 
 Ver `docs/proposta-58-59.md`. Branch `agent/issue-58`. **`referencias_cruzadas` intocada.**

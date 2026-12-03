@@ -151,7 +151,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             );
                             let referencia = format!("Versículo {numero}: {}", v.texto);
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
-                            if selecionado {
+                            // Rola até o versículo só quando a navegação pediu
+                            // (ex.: referência / versículo do dia); depois o
+                            // usuário rola livremente sem ser puxado de volta.
+                            if app.scroll_pendente && selecionado {
                                 resp.scroll_to_me(Some(egui::Align::Center)); // #54
                             }
                             if resp.clicked()
@@ -245,6 +248,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 navegacao_inferior(ui, &p, anterior.as_ref(), seguinte.as_ref(), &mut acao);
             },
         );
+        // Rolagem automática só uma vez; depois o usuário rola livremente.
+        app.scroll_pendente = false;
     });
     ui.add_space(24.0);
 

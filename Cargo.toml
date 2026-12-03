@@ -1,6 +1,6 @@
 [package]
 name = "biblia-sagrada"
-version = "1.4.2"
+version = "1.4.3"
 edition = "2021"
 description = "Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust"
 license = "MIT"
