@@ -919,7 +919,7 @@ impl BibliaApp {
         // antes do visualizador terminar + erro ao abrir mantém o arquivo.
         let pasta = std::env::temp_dir().join("biblia-sagrada-print");
         let _ = std::fs::create_dir_all(&pasta);
-        limpar_pdfs_impressao(&pasta);
+        Self::limpar_pdfs_impressao(&pasta);
 
         let caminho = pasta.join(format!(
             "biblia-sagrada-{}-{}-{}-{}.pdf",
