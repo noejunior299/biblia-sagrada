@@ -117,6 +117,7 @@ src/
     └── overlays.rs
 assets/
 ├── KJA.json             # texto bíblico (4,4 MB)
+├── referencias-cruzadas.json  # referências cruzadas offline (#57; CC-BY 4.0)
 ├── fonts/               # Literata e Source Sans 3 (OFL)
 └── icon-*.png           # ícones do aplicativo
 ```
@@ -124,5 +125,6 @@ assets/
 ## Licença
 
 MIT. Consulte [`LICENSE`](./LICENSE). As fontes embutidas são licenciadas sob SIL Open Font License (ver `assets/fonts/OFL-*.txt`).
+As referências cruzadas em `assets/referencias-cruzadas.json` derivam de *OpenBible Cross References* (CC-BY 4.0, <https://www.openbible.info/labs/cross-references/>).
 
 Soli Deo Gloria.

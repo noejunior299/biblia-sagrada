@@ -80,6 +80,42 @@ fn historico_com_apenas_versiculos_visitados() {
     desenhar(&ctx, &mut app, crate::ui::historico::ui);
 }
 
+/// #57: painel por versículo de referências cruzadas desenha sem panico e
+/// navega para o versículo alvo.
+#[test]
+fn referencias_cruzadas_painel_e_navegacao_sem_panico() {
+    let (ctx, mut app) = app_de_teste();
+    app.navegar(Pagina::Biblia);
+    app.carregar_capitulo();
+
+    let id = app.versiculos.first().map(|v| v.id).expect("versículo");
+    // Abre o painel por versículo.
+    app.toggle_referencias_cruzadas(id);
+    assert_eq!(app.referencias_cruzadas_versiculo, Some(id));
+    desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+
+    // Navegar para o primeiro alvo fecha o painel e muda de versículo.
+    if let Some(alvo) = app.referencias_cruzadas.first().cloned() {
+        app.abrir_versiculo(alvo.referencia_versiculo_id);
+        assert!(app.referencias_cruzadas_versiculo.is_none());
+        assert!(app.referencias_cruzadas.is_empty());
+        desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+        // A navegação realmente moveu o cursor de leitura.
+        assert!(
+            app.versiculo_sel.is_some(),
+            "navegação não selecionou versículo"
+        );
+    } else {
+        // Sem referências, o painel ainda desenha sem panico.
+        assert!(app.referencias_cruzadas.is_empty());
+    }
+
+    // Fechar explicitamente.
+    app.toggle_referencias_cruzadas(id);
+    app.toggle_referencias_cruzadas(id);
+    assert!(app.referencias_cruzadas_versiculo.is_none());
+}
+
 /// Fluxos básicos (#28): navegação, busca, favoritar e editor de anotação,
 /// além dos overlays/modal, todos com o mesmo frame real do egui.
 #[test]

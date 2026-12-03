@@ -198,6 +198,10 @@ pub struct BibliaApp {
     /// Modal "Ir para referência" (#44).
     pub dialogo_referencia: bool,
     pub referencia_termo: String,
+    /// Referências cruzadas (#57) do versículo aberto no painel por versículo.
+    pub referencias_cruzadas: Vec<crate::data::models::ReferenciaCruzada>,
+    /// `versiculo_id` com o painel de referências cruzadas aberto; `None` = fechado.
+    pub referencias_cruzadas_versiculo: Option<i64>,
     /// Leitura sem barra lateral nem ações (#42).
     pub modo_foco: bool,
     /// `(livros importados, total de livros)` enquanto a primeira importação
@@ -283,6 +287,8 @@ impl BibliaApp {
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
+            referencias_cruzadas: Vec::new(),
+            referencias_cruzadas_versiculo: None,
             modo_foco: false,
             progresso_importacao,
             pos_importacao_backup: importacao_pendente && cfg.backup_automatico,
@@ -618,6 +624,9 @@ impl BibliaApp {
             }
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        // Capítulo novo: fecha o painel de referências cruzadas (#57).
+        self.referencias_cruzadas_versiculo = None;
+        self.referencias_cruzadas.clear();
         let _ = self.db.registrar_historico(livro.id, self.capitulo);
     }
 
@@ -628,9 +637,26 @@ impl BibliaApp {
         self.capitulo = capitulo.max(1);
         self.versiculo_sel = versiculo;
         self.seletor_livros = false;
+        // Navegação fecha o painel de referências cruzadas (#57).
+        self.referencias_cruzadas_versiculo = None;
+        self.referencias_cruzadas.clear();
         self.carregar_capitulo();
         // #34: o registro do versículo acontece apenas em `abrir_versiculo`.
         self.navegar(Pagina::Biblia);
+    }
+
+    /// Abre/fecha o painel por versículo de referências cruzadas (#57).
+    pub fn toggle_referencias_cruzadas(&mut self, versiculo_id: i64) {
+        if self.referencias_cruzadas_versiculo == Some(versiculo_id) {
+            self.referencias_cruzadas_versiculo = None;
+            self.referencias_cruzadas.clear();
+        } else {
+            self.referencias_cruzadas = self
+                .db
+                .referencias_cruzadas(versiculo_id)
+                .unwrap_or_default();
+            self.referencias_cruzadas_versiculo = Some(versiculo_id);
+        }
     }
 
     pub fn abrir_versiculo(&mut self, versiculo_id: i64) {
@@ -1475,6 +1501,8 @@ impl BibliaApp {
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
+            referencias_cruzadas: Vec::new(),
+            referencias_cruzadas_versiculo: None,
             modo_foco: false,
             progresso_importacao: None,
             pos_importacao_backup: false,

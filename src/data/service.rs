@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
-    HistoricoVersiculo, Livro, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
-    VERSAO_EXPORTACAO,
+    HistoricoVersiculo, Livro, ReferenciaCruzada, Result, ResultadoBusca, TamanhoFonte, Tema,
+    Testamento, Versiculo, VERSAO_EXPORTACAO,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -89,7 +89,38 @@ CREATE INDEX IF NOT EXISTS idx_favoritos_versiculo ON favoritos(versiculo_id);
 CREATE INDEX IF NOT EXISTS idx_anotacoes_versiculo ON anotacoes(versiculo_id);
 CREATE INDEX IF NOT EXISTS idx_historico_livro ON historico_leitura(livro_id);
 CREATE INDEX IF NOT EXISTS idx_historico_versiculos_versiculo ON historico_versiculos(versiculo_id);
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    nome TEXT PRIMARY KEY,
+    aplicada_em DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 "#;
+
+/// Migração nomeada aplicada após o schema base e registrada em
+/// `schema_migrations`. Idempotente (`CREATE ... IF NOT EXISTS`).
+struct Migracao {
+    nome: &'static str,
+    sql: &'static str,
+}
+
+/// Migração `referencias_cruzadas` (#57): tabela de referências cruzadas
+/// entre versículos + índices. `votos` ordena por relevância.
+const MIGRACOES: &[Migracao] = &[Migracao {
+    nome: "referencias_cruzadas",
+    sql: r#"
+CREATE TABLE IF NOT EXISTS referencias_cruzadas (
+    id INTEGER PRIMARY KEY,
+    versiculo_id INTEGER NOT NULL REFERENCES versiculos(id),
+    referencia_versiculo_id INTEGER NOT NULL REFERENCES versiculos(id),
+    votos INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(versiculo_id, referencia_versiculo_id),
+    CHECK(versiculo_id <> referencia_versiculo_id)
+);
+CREATE INDEX IF NOT EXISTS idx_referencias_cruzadas_versiculo
+    ON referencias_cruzadas(versiculo_id);
+CREATE INDEX IF NOT EXISTS idx_referencias_cruzadas_referencia
+    ON referencias_cruzadas(referencia_versiculo_id);
+"#,
+}];
 
 const FTS_TABELA_SQL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS versiculos_fts USING fts5(
@@ -317,6 +348,7 @@ impl SqliteBibliaService {
              PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON;",
         )?;
         conn.execute_batch(SCHEMA_SQL)?;
+        aplicar_migracoes(&conn)?;
         inserir_configuracoes_padrao(&conn)?;
 
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM versiculos", [], |r| r.get(0))?;
@@ -363,6 +395,7 @@ impl SqliteBibliaService {
                 popular_fts(&conn)?;
                 conn.execute_batch(FTS_TRIGGERS_SQL)?;
             }
+            semear_referencias_cruzadas(&conn)?;
             #[cfg(debug_assertions)]
             eprintln!(
                 "[biblia-sagrada] importação em lote do KJA concluída em {:?}",
@@ -391,6 +424,10 @@ impl SqliteBibliaService {
             // Uma importação diferida interrompida pode ter deixado os
             // triggers removidos; `IF NOT EXISTS` torna isto inofensivo.
             conn.execute_batch(FTS_TRIGGERS_SQL)?;
+        }
+        if !importar {
+            // Banco já populado: garante o seed offline de referências cruzadas.
+            semear_referencias_cruzadas(&conn)?;
         }
 
         let versao: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -495,6 +532,8 @@ impl SqliteBibliaService {
                 self.fts = false;
             }
         }
+        // Referências cruzadas (#57): semeia após todos os versículos existirem.
+        semear_referencias_cruzadas(&self.conn)?;
         checkpoint_wal(&self.conn)?;
         self.importacao = None;
         Ok(EstadoImportacao::Concluido)
@@ -668,6 +707,40 @@ impl SqliteBibliaService {
             |r| r.get(0),
         )?;
         Ok(existe != 0)
+    }
+
+    /// Referências cruzadas de um versículo (#57).
+    ///
+    /// Devolve os versículos alvo relacionados, com livro/referência/texto
+    /// resolvidos para exibição e navegação. Ordena por relevância
+    /// (`votos DESC`) e depois ordem canônica (`livro.ordem, capitulo, numero`).
+    /// Versículo inexistente ou sem referências devolve lista vazia.
+    pub fn referencias_cruzadas(&self, versiculo_id: i64) -> Result<Vec<ReferenciaCruzada>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rc.id, rc.versiculo_id, rc.referencia_versiculo_id, rc.votos, \
+             v.livro_id, l.nome, l.abreviacao, v.capitulo, v.numero, v.texto, l.testamento \
+             FROM referencias_cruzadas rc \
+             JOIN versiculos v ON v.id = rc.referencia_versiculo_id \
+             JOIN livros l ON l.id = v.livro_id \
+             WHERE rc.versiculo_id = ?1 \
+             ORDER BY rc.votos DESC, l.ordem, v.capitulo, v.numero",
+        )?;
+        let linhas = stmt.query_map(params![versiculo_id], |r| {
+            Ok(ReferenciaCruzada {
+                id: r.get(0)?,
+                versiculo_id: r.get(1)?,
+                referencia_versiculo_id: r.get(2)?,
+                votos: r.get(3)?,
+                livro_id: r.get(4)?,
+                livro_nome: r.get(5)?,
+                abreviacao: r.get(6)?,
+                capitulo: r.get(7)?,
+                versiculo_numero: r.get(8)?,
+                texto: r.get(9)?,
+                testamento: parse_testamento(&r.get::<_, String>(10)?),
+            })
+        })?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// `true` quando o versículo passou a ser favorito.
@@ -1621,6 +1694,65 @@ fn inserir_versiculos(
     Ok(())
 }
 
+/// Aplica migrações nomeadas pendentes (#57 `referencias_cruzadas`, ...).
+fn aplicar_migracoes(conn: &Connection) -> Result<()> {
+    for migracao in MIGRACOES {
+        let aplicada: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE nome = ?1)",
+            params![migracao.nome],
+            |r| r.get(0),
+        )?;
+        if aplicada {
+            continue;
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(migracao.sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (nome) VALUES (?1)",
+            params![migracao.nome],
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Semeia referências cruzadas **offline** (#57) quando a tabela está vazia e
+/// há versículos. Nunca apaga dados existentes. `INSERT OR IGNORE` + `JOIN`
+/// garante integridade referencial e ignora triplas sem versículo correspondente.
+fn semear_referencias_cruzadas(conn: &Connection) -> Result<()> {
+    let ja_tem: i64 = conn.query_row("SELECT COUNT(*) FROM referencias_cruzadas", [], |r| {
+        r.get(0)
+    })?;
+    if ja_tem > 0 {
+        return Ok(());
+    }
+    let total_versiculos: i64 =
+        conn.query_row("SELECT COUNT(*) FROM versiculos", [], |r| r.get(0))?;
+    if total_versiculos == 0 {
+        return Ok(());
+    }
+    let seed = seed::referencias_cruzadas()?;
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR IGNORE INTO referencias_cruzadas \
+                 (versiculo_id, referencia_versiculo_id, votos) \
+             SELECT v1.id, v2.id, ?7 FROM versiculos v1 \
+             JOIN versiculos v2 \
+               ON v2.livro_id = ?4 AND v2.capitulo = ?5 AND v2.numero = ?6 \
+             WHERE v1.livro_id = ?1 AND v1.capitulo = ?2 AND v1.numero = ?3 \
+               AND v1.id <> v2.id",
+        )?;
+        for r in &seed {
+            stmt.execute(params![
+                r.de.0, r.de.1, r.de.2, r.para.0, r.para.1, r.para.2, r.votos
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Reindexação manual (o `rebuild` nativo quebra com colunas de nome diferente
 /// das da tabela `versiculos`, conforme observado no SQLite 3.45).
 fn popular_fts(conn: &Connection) -> Result<()> {
@@ -1787,6 +1919,119 @@ mod testes {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(user_version, 1);
+    }
+
+    /// #57: migração `referencias_cruzadas` + seed offline + API + navegação.
+    #[test]
+    fn referencias_cruzadas_migracao_seed_api_e_navegacao() {
+        let s = servico();
+
+        // Migração nomeada aplicada e registrada.
+        let migracao_aplicada: bool = s
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE nome = 'referencias_cruzadas')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(migracao_aplicada, "migração referencias_cruzadas ausente");
+        let tabela: bool = s
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='referencias_cruzadas')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tabela, "tabela referencias_cruzadas ausente");
+
+        // Seed offline carregado.
+        let total_refs: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM referencias_cruzadas", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(total_refs > 100_000, "seed offline vazio: {total_refs}");
+
+        // Integridade referencial e sem auto-referência.
+        let invalidas: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM referencias_cruzadas rc \
+                 LEFT JOIN versiculos v1 ON v1.id = rc.versiculo_id \
+                 LEFT JOIN versiculos v2 ON v2.id = rc.referencia_versiculo_id \
+                 WHERE v1.id IS NULL OR v2.id IS NULL OR rc.versiculo_id = rc.referencia_versiculo_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(invalidas, 0);
+
+        // Gn 1:1 (id 1) tem referências cruzadas conhecidas.
+        let gn11 = s.referencias_cruzadas(1).unwrap();
+        assert!(!gn11.is_empty(), "Gn 1:1 sem referências cruzadas");
+        // Todo alvo é um versículo real e nunca o próprio versículo.
+        for r in &gn11 {
+            assert_ne!(r.referencia_versiculo_id, 1);
+            assert_eq!(r.versiculo_id, 1);
+            assert!(!r.abreviacao.is_empty());
+            assert!(!r.texto.is_empty());
+            assert!(r.capitulo >= 1 && r.versiculo_numero >= 1);
+        }
+        // Ordena por votos DESC.
+        let votos: Vec<i32> = gn11.iter().map(|r| r.votos).collect();
+        let mut ordenado = votos.clone();
+        ordenado.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(votos, ordenado);
+
+        // Navegar: o alvo resolve para um versículo existente com o mesmo id.
+        let alvo = &gn11[0];
+        let (v, _nome) = s.versiculo(alvo.referencia_versiculo_id).unwrap().unwrap();
+        assert_eq!(v.id, alvo.referencia_versiculo_id);
+        assert_eq!(v.livro_id, alvo.livro_id);
+        assert_eq!(v.capitulo, alvo.capitulo);
+        assert_eq!(v.numero, alvo.versiculo_numero);
+        assert_eq!(v.texto, alvo.texto);
+
+        // Versículo inexistente -> vazio, sem erro.
+        assert!(s.referencias_cruzadas(99_999_999).unwrap().is_empty());
+    }
+
+    /// #57 + #41: importação diferida também semeia referências cruzadas no fim.
+    #[test]
+    fn referencias_cruzadas_importacao_diferida() {
+        let tmp = std::env::temp_dir().join(format!(
+            "biblia-refs-defer-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let (mut s, _) = SqliteBibliaService::abrir_path_com_progresso(&tmp).unwrap();
+        // Antes da importação não há versículos nem referências.
+        assert!(s.referencias_cruzadas(1).unwrap().is_empty());
+        loop {
+            match s.passo_importacao().unwrap() {
+                EstadoImportacao::Concluido => break,
+                EstadoImportacao::EmAndamento { .. } => {}
+            }
+        }
+        let total: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM referencias_cruzadas", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            total > 100_000,
+            "seed não aplicado na importação diferida: {total}"
+        );
+        assert!(!s.referencias_cruzadas(1).unwrap().is_empty());
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

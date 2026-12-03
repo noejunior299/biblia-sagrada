@@ -11,6 +11,7 @@ pub mod favoritos;
 pub mod historico;
 pub mod inicio;
 pub mod overlays;
+pub mod referencias;
 pub mod sidebar;
 
 #[cfg(test)]
