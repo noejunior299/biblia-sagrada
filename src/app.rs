@@ -1733,3 +1733,54 @@ impl eframe::App for BibliaApp {
         }
     }
 }
+
+#[cfg(test)]
+mod sessao_tests {
+    use super::*;
+
+    #[test]
+    fn sessao_serializa_e_restaura() {
+        let sessao = SessaoSalva {
+            pagina: Pagina::Biblia,
+            versiculo_sel: Some(3),
+            rolagem: [0.0, 123.5],
+            sidebar_recolhida: true,
+        };
+        let json = serde_json::to_string(&sessao).expect("serializa");
+        let back: SessaoSalva = serde_json::from_str(&json).expect("desserializa");
+        assert_eq!(back.pagina, Pagina::Biblia);
+        assert_eq!(back.versiculo_sel, Some(3));
+        assert_eq!(back.rolagem, [0.0, 123.5]);
+        assert!(back.sidebar_recolhida);
+    }
+
+    #[test]
+    fn sessao_padrao_tolera_campos_ausentes() {
+        let back: SessaoSalva = serde_json::from_str("{}").expect("defaults");
+        assert_eq!(back.pagina, Pagina::Inicio);
+        assert_eq!(back.versiculo_sel, None);
+        assert_eq!(back.rolagem, [0.0, 0.0]);
+        assert!(!back.sidebar_recolhida);
+    }
+
+    #[test]
+    fn aplicar_sessao_restaura_e_valida() {
+        let ctx = egui::Context::default();
+        let mut app = BibliaApp::novo_para_teste(&ctx);
+        app.aplicar_sessao(SessaoSalva {
+            pagina: Pagina::Anotacoes,
+            versiculo_sel: Some(99999), // fora do capítulo -> None
+            rolagem: [1.0, 77.0],
+            sidebar_recolhida: true,
+        });
+        assert_eq!(app.pagina, Pagina::Anotacoes);
+        assert!(app.sidebar_recolhida);
+        assert_eq!(app.versiculo_sel, None);
+        assert_eq!(app.rolagem, egui::vec2(1.0, 77.0));
+        assert_eq!(app.rolagem_pendente, Some(egui::vec2(1.0, 77.0)));
+        // sessao_salva reflete o estado atual
+        let s = app.sessao_salva();
+        assert_eq!(s.pagina, Pagina::Anotacoes);
+        assert!(s.sidebar_recolhida);
+    }
+}
