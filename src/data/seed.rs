@@ -129,6 +129,45 @@ pub fn versiculos_do_json() -> Result<Vec<VersiculoSeed>> {
     Ok(versiculos)
 }
 
+/// Referência cruzada pronta para inserção (#57), chaveada por triplas
+/// canônicas `(livro_id, capitulo, versiculo)` — robusta a renumeração de ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenciaCruzadaSeed {
+    /// Versículo de origem `(livro_id, capitulo, numero)`.
+    pub de: (i64, i32, i32),
+    /// Versículo alvo `(livro_id, capitulo, numero)`.
+    pub para: (i64, i32, i32),
+    /// Votos da comunidade (relevância; ordena a lista).
+    pub votos: i32,
+}
+
+/// Seed **offline** de referências cruzadas (#57), emitido no binário.
+///
+/// Dataset derivado de *OpenBible Cross References* (CC-BY 4.0,
+/// <https://www.openbible.info/labs/cross-references/>), remapeado à
+/// versificação canônica KJV/KJA (66 livros; `livro_id` = ordem canônica +1).
+/// Cada linha compacta é
+/// `[de_livro_id, de_capitulo, de_versiculo, para_livro_id, para_capitulo, para_versiculo, votos]`.
+/// Intervalos do dataset apontam ao primeiro versículo do intervalo; entradas
+/// com votos negativos e auto-referências são descartadas.
+pub fn referencias_cruzadas() -> Result<Vec<ReferenciaCruzadaSeed>> {
+    #[derive(Debug, Deserialize)]
+    struct ArquivoReferencias {
+        referencias: Vec<(i64, i32, i32, i64, i32, i32, i32)>,
+    }
+    let bruto: ArquivoReferencias =
+        serde_json::from_str(include_str!("../../assets/referencias-cruzadas.json"))?;
+    Ok(bruto
+        .referencias
+        .into_iter()
+        .map(|(dl, dc, dv, pl, pc, pv, votos)| ReferenciaCruzadaSeed {
+            de: (dl, dc, dv),
+            para: (pl, pc, pv),
+            votos,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

@@ -188,7 +188,32 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     {
                                         acao = Some(BibliaAcao::Anotar(v.id));
                                     }
+                                    // Referências cruzadas (#57): painel por versículo.
+                                    let refs_aberta =
+                                        app.referencias_cruzadas_versiculo == Some(v.id);
+                                    let (rotulo_refs, dica_refs, cor_refs) = if refs_aberta {
+                                        (
+                                            "Referências ✓",
+                                            "Fechar referências cruzadas deste versículo",
+                                            p.gold,
+                                        )
+                                    } else {
+                                        (
+                                            "Referências",
+                                            "Ver versículos relacionados a este versículo",
+                                            p.ink_soft,
+                                        )
+                                    };
+                                    if theme::botao_acao(ui, rotulo_refs, dica_refs, cor_refs, &p)
+                                        .clicked()
+                                    {
+                                        app.toggle_referencias_cruzadas(v.id);
+                                    }
                                 });
+                            }
+                            if app.referencias_cruzadas_versiculo == Some(v.id) {
+                                ui.add_space(8.0);
+                                crate::ui::referencias::painel(ui, app, v.id, &p);
                             }
                         });
                     });

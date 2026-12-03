@@ -79,6 +79,26 @@ pub struct Anotacao {
     pub texto: String,
 }
 
+/// Referência cruzada (#57): liga um versículo de origem a um versículo alvo
+/// relacionado. O alvo já vem resolvido (livro, referência e texto) para
+/// exibição e navegação direta (`SqliteBibliaService::versiculo` com
+/// `referencia_versiculo_id`; na UI, `BibliaApp::abrir_versiculo`).
+#[derive(Debug, Clone)]
+pub struct ReferenciaCruzada {
+    pub id: i64,
+    pub versiculo_id: i64,
+    pub referencia_versiculo_id: i64,
+    /// Votos da comunidade (ordem de relevância; dataset offline).
+    pub votos: i32,
+    pub livro_id: i64,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub versiculo_numero: i32,
+    pub texto: String,
+    pub testamento: Testamento,
+}
+
 #[derive(Debug, Clone)]
 pub struct Historico {
     pub id: i64,

@@ -296,6 +296,10 @@ pub struct BibliaApp {
     /// Modal "Ir para referência" (#44).
     pub dialogo_referencia: bool,
     pub referencia_termo: String,
+    /// Referências cruzadas (#57) do versículo aberto no painel por versículo.
+    pub referencias_cruzadas: Vec<crate::data::models::ReferenciaCruzada>,
+    /// `versiculo_id` com o painel de referências cruzadas aberto; `None` = fechado.
+    pub referencias_cruzadas_versiculo: Option<i64>,
     /// Leitura sem barra lateral nem ações (#42).
     pub modo_foco: bool,
     /// Estado de UI que antes vivia em `thread_local!` (#55).
@@ -420,6 +424,8 @@ impl BibliaApp {
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
+            referencias_cruzadas: Vec::new(),
+            referencias_cruzadas_versiculo: None,
             modo_foco: false,
             ui: crate::ui::EstadoUi::default(),
             rolagem: egui::Vec2::ZERO,
@@ -820,6 +826,9 @@ impl BibliaApp {
             }
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        // Capítulo novo: fecha o painel de referências cruzadas (#57).
+        self.referencias_cruzadas_versiculo = None;
+        self.referencias_cruzadas.clear();
         // `registrar_historico` não é `let _ = Result` (#53): propagamos.
         self.db.registrar_historico(livro.id, self.capitulo)?;
         Ok(())
@@ -861,9 +870,26 @@ impl BibliaApp {
         self.capitulo = capitulo.max(1);
         self.versiculo_sel = versiculo;
         self.seletor_livros = false;
+        // Navegação fecha o painel de referências cruzadas (#57).
+        self.referencias_cruzadas_versiculo = None;
+        self.referencias_cruzadas.clear();
         self.carregar_capitulo_avisando();
         // #34: o registro do versículo acontece apenas em `abrir_versiculo`.
         self.navegar(Pagina::Biblia);
+    }
+
+    /// Abre/fecha o painel por versículo de referências cruzadas (#57).
+    pub fn toggle_referencias_cruzadas(&mut self, versiculo_id: i64) {
+        if self.referencias_cruzadas_versiculo == Some(versiculo_id) {
+            self.referencias_cruzadas_versiculo = None;
+            self.referencias_cruzadas.clear();
+        } else {
+            self.referencias_cruzadas = self
+                .db
+                .referencias_cruzadas(versiculo_id)
+                .unwrap_or_default();
+            self.referencias_cruzadas_versiculo = Some(versiculo_id);
+        }
     }
 
     pub fn abrir_versiculo(&mut self, versiculo_id: i64) {
@@ -1825,6 +1851,8 @@ fn limpar_pdfs_impressao(pasta: &std::path::Path) {
             sidebar_recolhida: false,
             dialogo_referencia: false,
             referencia_termo: String::new(),
+            referencias_cruzadas: Vec::new(),
+            referencias_cruzadas_versiculo: None,
             modo_foco: false,
             ui: crate::ui::EstadoUi::default(),
             rolagem: egui::Vec2::ZERO,
