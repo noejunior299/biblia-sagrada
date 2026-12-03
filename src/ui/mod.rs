@@ -76,6 +76,7 @@ pub mod inicio;
 pub mod overlays;
 pub mod referencias;
 pub mod sidebar;
+pub mod versiculo_dia;
 
 #[cfg(test)]
 mod testes;
