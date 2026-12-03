@@ -11,15 +11,9 @@ use crate::app::{BibliaApp, Pagina};
 use crate::data::models::{Historico, HistoricoVersiculo};
 use crate::theme::{self, Palette};
 
-thread_local! {
-    /// Busca local, compartilhada pelas duas seções.
-    static TERMO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    /// 0 = mais recentes, 1 = mais antigos.
-    static ORDEM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-    /// A confirmação de "Limpar histórico" vive fora do App (que não tem campo
-    /// para ela) e só é exibida depois do clique no botão.
-    static CONFIRMAR_LIMPEZA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+// O estado que antes vivia em `thread_local!` (#55) agora mora em `BibliaApp::ui`
+// (`crate::ui::EstadoUi`): `historico_termo`, `historico_ordem`,
+// `historico_confirmar_limpeza`.
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
@@ -43,7 +37,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             Vec::new()
         }
     };
-    let termo = TERMO.with(|t| t.borrow().clone());
+    // #55: estado antes em `thread_local!`, agora em `BibliaApp::ui`.
+    let termo = app.ui.historico_termo.clone();
 
     ui.add_space(24.0);
     ui.label(
@@ -86,9 +81,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .background_color(p.surface)
             .font(fonte_campo),
     );
-    TERMO.with(|t| *t.borrow_mut() = campo_termo.clone());
+    app.ui.historico_termo = campo_termo.clone();
 
-    let ordem = ORDEM.get();
+    let ordem = app.ui.historico_ordem;
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let rotulo = if ordem == 0 {
@@ -97,7 +92,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             "Ordenar: mais antigos"
         };
         if ui.button(rotulo).clicked() {
-            ORDEM.set(if ordem == 0 { 1 } else { 0 });
+            app.ui.historico_ordem = if ordem == 0 { 1 } else { 0 };
         }
         ui.label(
             egui::RichText::new(format!(
@@ -114,7 +109,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .on_hover_text("Apaga capítulos e versículos visitados")
                 .clicked()
             {
-                CONFIRMAR_LIMPEZA.set(true);
+                app.ui.historico_confirmar_limpeza = true;
             }
         });
     });
@@ -184,7 +179,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         );
         ui.add_space(8.0);
         if ui.button("Limpar busca").clicked() {
-            TERMO.with(|t| t.borrow_mut().clear());
+            app.ui.historico_termo.clear();
         }
     } else {
         secao_capitulos(ui, app, &p, &capitulos_filtrados);
@@ -193,7 +188,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
     ui.add_space(24.0);
 
-    if CONFIRMAR_LIMPEZA.get() {
+    if app.ui.historico_confirmar_limpeza {
         confirmar_limpeza(ui, app, &p);
     }
 }
@@ -392,17 +387,17 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         cancelar = true;
     }
     if cancelar {
-        CONFIRMAR_LIMPEZA.set(false);
+        app.ui.historico_confirmar_limpeza = false;
     }
     if limpar {
         match app.db.limpar_historico() {
             Ok(()) => {
                 app.set_status("Histórico limpo.");
-                TERMO.with(|t| t.borrow_mut().clear());
-                ORDEM.set(0);
+                app.ui.historico_termo.clear();
+                app.ui.historico_ordem = 0;
             }
             Err(e) => app.set_status(format!("Não foi possível limpar o histórico: {e}")),
         }
-        CONFIRMAR_LIMPEZA.set(false);
+        app.ui.historico_confirmar_limpeza = false;
     }
 }
