@@ -27,6 +27,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             (Tema::Claro, "Claro"),
             (Tema::Escuro, "Escuro"),
             (Tema::Sistema, "Sistema"),
+            (Tema::AltoContraste, "Alto contraste"),
         ] {
             let ativo = app.tema == tema;
             let botao = egui::Button::new(egui::RichText::new(nome).color(if ativo {
@@ -40,6 +41,49 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
     });
+
+    // ---- Acessibilidade (#61 WCAG) ----
+    ui.add_space(26.0);
+    secao(ui, "Acessibilidade", &p);
+    let mut reduce_motion = app.reduce_motion;
+    if ui
+        .checkbox(&mut reduce_motion, "Reduzir movimento (reduce motion)")
+        .clicked()
+    {
+        app.set_reduce_motion(reduce_motion);
+    }
+    ui.label(
+        egui::RichText::new("Escala global da interface")
+            .size(12.0)
+            .color(p.ink_soft),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Diminuir").clicked() {
+            app.diminuir_escala_global();
+        }
+        ui.label(
+            egui::RichText::new(format!("{:.0}%", app.escala_global * 100.0))
+                .size(13.0)
+                .color(p.ink),
+        );
+        if ui.button("Aumentar").clicked() {
+            app.aumentar_escala_global();
+        }
+        if ui.button("100%").clicked() {
+            app.resetar_escala_global();
+        }
+        // WCAG 1.4.4: escala de texto/UI até pelo menos 200%.
+        if ui.button("200%").clicked() {
+            app.set_escala_global(2.0);
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "Atalhos de teclado documentados em Ajuda → Atalhos. Navegação completa por Tab.",
+        )
+        .size(11.0)
+        .color(p.ink_soft),
+    );
 
     ui.add_space(26.0);
     secao(ui, "Leitura", &p);

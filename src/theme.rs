@@ -37,7 +37,8 @@ pub fn palette(tema: Tema) -> Palette {
             ink: rgb(0x1C, 0x19, 0x17),
             ink_soft: rgb(0x6B, 0x62, 0x56),
             rule: rgb(0xD9, 0xD1, 0xC3),
-            gold: rgb(0x8A, 0x6A, 0x2F),
+            // #61 WCAG AA: ouro escurecido para contraste ≥4.5 sobre `paper`.
+            gold: rgb(0x7A, 0x5A, 0x28),
             gold_wash: rgb(0xEF, 0xE7, 0xD5),
             wine: rgb(0x8A, 0x35, 0x35),
             moss: rgb(0x3F, 0x6B, 0x4A),
@@ -52,6 +53,18 @@ pub fn palette(tema: Tema) -> Palette {
             gold_wash: rgb(0x3A, 0x2F, 0x21),
             wine: rgb(0xC9, 0x6C, 0x6C),
             moss: rgb(0x7F, 0xAE, 0x8A),
+        },
+        // WCAG alto contraste: texto puro sobre fundo puro, bordas explícitas.
+        Tema::AltoContraste => Palette {
+            paper: rgb(0xFF, 0xFF, 0xFF),
+            surface: rgb(0xFF, 0xFF, 0xFF),
+            ink: rgb(0x00, 0x00, 0x00),
+            ink_soft: rgb(0x00, 0x00, 0x00),
+            rule: rgb(0x00, 0x00, 0x00),
+            gold: rgb(0x00, 0x00, 0x8B), // azul-marinho escuro ≥7:1 sobre branco
+            gold_wash: rgb(0xFF, 0xFF, 0x00), // fundo de destaque; texto preto
+            wine: rgb(0x8B, 0x00, 0x00), // vermelho escuro ≥7:1 sobre branco
+            moss: rgb(0x00, 0x4D, 0x00), // verde escuro ≥7:1 sobre branco
         },
     }
 }
@@ -102,7 +115,10 @@ pub fn escritura_font(size: f32) -> FontId {
 }
 
 /// Menor alvo de clique/toque aceito no design system (px).
-pub const ALVO_MINIMO: f32 = 24.0;
+///
+/// WCAG 2.2 — 2.5.8 (AA, alvo ≥24) e 2.5.5 (AAA, alvo ≥44). Issue #61 exige
+/// `ALVO_MINIMO` ≥ 44 px; usamos 44 para folga também no toque.
+pub const ALVO_MINIMO: f32 = 44.0;
 
 /// Filete dourado de foco, desenhado por fora do widget.
 ///
@@ -165,11 +181,21 @@ pub fn linha(ui: &mut egui::Ui, rotulo: &str, valor: &str, p: &Palette) {
 }
 
 /// Aplica tema, cores e escala tipográfica. Chamado sempre que uma preferência muda.
-pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: FamiliaFonte) {
+///
+/// `reduce_motion` (WCAG 2.3.3 / 2.2.2): zera `style.animation_time`.
+pub fn apply(
+    ctx: &egui::Context,
+    tema: Tema,
+    tamanho: TamanhoFonte,
+    familia: FamiliaFonte,
+    reduce_motion: bool,
+) {
     let p = palette(tema);
     let mut visuals = match tema {
         Tema::Claro => Visuals::light(),
         Tema::Escuro | Tema::Sistema => Visuals::dark(),
+        // alto contraste parte da paleta clara e sobrescreve cores abaixo.
+        Tema::AltoContraste => Visuals::light(),
     };
 
     visuals.panel_fill = p.paper;
@@ -254,9 +280,72 @@ pub fn apply(ctx: &egui::Context, tema: Tema, tamanho: TamanhoFonte, familia: Fa
     style
         .text_styles
         .insert(TextStyle::Name(UI_FONTE.into()), font_id(familia, 14.0));
-    // 12 px de texto + 2 × 6 px de padding = 24 px de altura mínima de alvo.
+    // reduce_motion: sem animações (WCAG 2.3.3).
+    style.animation_time = if reduce_motion {
+        0.0
+    } else {
+        style.animation_time
+    };
+    // 12 px de texto + 2 × 6 px de padding; alvo mínimo WCAG ≥44 px via
+    // `ALVO_MINIMO`. Padding folgado ajuda `button_padding` a atingir o alvo.
     style.spacing.button_padding = egui::vec2(8.0, 6.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(std::sync::Arc::new(style));
+}
+
+// ---------------------------------------------------------------------------
+// Acessibilidade (#61 WCAG 2.2): contraste AA testado.
+
+#[cfg(test)]
+mod testes_contraste {
+    use super::*;
+    use crate::a11y::{contrast_ratio, CONTRASTE_AA_TEXTO};
+    use crate::data::models::Tema;
+
+    /// Cores de texto sobre fundos devem cumprir WCAG AA (≥4.5:1).
+    fn verifica_paleta(tema: Tema) {
+        let p = palette(tema);
+        let textos = [
+            ("ink", p.ink),
+            ("ink_soft", p.ink_soft),
+            ("gold", p.gold),
+            ("wine", p.wine),
+            ("moss", p.moss),
+        ];
+        let fundos = [("paper", p.paper), ("surface", p.surface)];
+        for (nome_t, cor_t) in textos {
+            for (nome_f, cor_f) in fundos {
+                let razao = contrast_ratio(cor_t, cor_f);
+                assert!(
+                    razao >= CONTRASTE_AA_TEXTO,
+                    "WCAG AA falhou ({tema:?}): {nome_t} sobre {nome_f} = {razao:.2} < {CONTRASTE_AA_TEXTO}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contraste_wcag_aa_claro() {
+        verifica_paleta(Tema::Claro);
+    }
+
+    #[test]
+    fn contraste_wcag_aa_escuro() {
+        verifica_paleta(Tema::Escuro);
+    }
+
+    #[test]
+    fn contraste_wcag_aa_alto_contraste() {
+        let p = palette(Tema::AltoContraste);
+        verifica_paleta(Tema::AltoContraste);
+        // Alto contraste: texto puro sobre fundo puro.
+        assert!(contrast_ratio(p.ink, p.paper) >= crate::a11y::CONTRASTE_AAA_TEXTO);
+    }
+
+    #[test]
+    fn alvo_minimo_wcag_2_5_5() {
+        // WCAG 2.2 — 2.5.5 Target Size (AAA): ≥44×44 px; issue #61 exige ≥44.
+        assert!(ALVO_MINIMO >= 44.0);
+    }
 }
