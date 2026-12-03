@@ -12,9 +12,33 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  VERSION: 1.4.0
 
 jobs:
+  # Issue #52: VERSION não é hardcoded; é derivado de Cargo.toml
+  # ([package].version, a mesma origem de CARGO_PKG_VERSION) e verificado.
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Derivar VERSION e CARGO_PKG_VERSION de Cargo.toml
+        id: detect
+        run: |
+          set -euo pipefail
+          # VERSION vem de Cargo.toml ([package].version).
+          VERSION="$(scripts/version.sh)"
+          # CARGO_PKG_VERSION é a mesma versão que o Cargo compila.
+          CARGO_PKG_VERSION="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "CARGO_PKG_VERSION=${CARGO_PKG_VERSION}" >> "$GITHUB_ENV"
+      - name: Verificar env.VERSION == CARGO_PKG_VERSION
+        # scripts/check-version.sh compara env.VERSION com CARGO_PKG_VERSION.
+        run: scripts/check-version.sh
+
   fmt:
     name: fmt
     runs-on: ubuntu-24.04
@@ -116,6 +140,9 @@ jobs:
   appimage:
     name: appimage
     runs-on: ubuntu-24.04
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -148,6 +175,9 @@ jobs:
   windows:
     name: windows
     runs-on: windows-latest
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -171,6 +201,9 @@ jobs:
   macos:
     name: macos
     runs-on: macos-latest
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -204,6 +237,21 @@ jobs:
           </dict>
           </plist>
           PLIST
+
+          # Issue #52: CFBundleShortVersionString == CFBundleVersion (e == VERSION).
+          PLIST_FILE="$APP/Contents/Info.plist"
+          plist_value() { grep "<key>$1</key>" "$PLIST_FILE" | sed -E 's/.*<string>(.*)<\/string>.*/\1/'; }
+          CF_SHORT="$(plist_value CFBundleShortVersionString)"
+          CF_BUNDLE="$(plist_value CFBundleVersion)"
+          if [[ "$CF_SHORT" != "$CF_BUNDLE" ]]; then
+            echo "ERRO: CFBundleShortVersionString ($CF_SHORT) != CFBundleVersion ($CF_BUNDLE)" >&2
+            exit 1
+          fi
+          if [[ "$CF_SHORT" != "$VERSION" ]]; then
+            echo "ERRO: CFBundleShortVersionString ($CF_SHORT) != VERSION ($VERSION)" >&2
+            exit 1
+          fi
+          echo "CFBundleShortVersionString == CFBundleVersion == $CF_SHORT"
 
           ICONSET="$APP/Contents/Resources/biblia-sagrada.iconset"
           mkdir -p "$ICONSET"
