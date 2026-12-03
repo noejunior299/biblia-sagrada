@@ -2,6 +2,7 @@
 // migração e serão usados por telas/exportações seguintes.
 #![allow(dead_code)]
 
+mod a11y;
 mod app;
 mod data;
 mod native_menu;

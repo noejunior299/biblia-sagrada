@@ -4,6 +4,28 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Busca paginada (#60)
+- `SqliteBibliaService::buscar_paginado(...)`: `pagina`/`limite`/`offset` +
+  `total`, `ORDER BY bm25`, escopo opcional `anotacoes`/`favoritos`,
+  `normalizar` consistente (app + SQL + FTS), `Paginacao`, `ResultadoPagina`,
+  `EscopoBusca`, `LIMITE_BUSCA_PADRAO`, `LIMITE_BUSCA_MAXIMO`.
+- `buscar_anotacoes`, `buscar_favoritos`; `buscar` mantido e **sem** `LIMIT 100`
+  silencioso; UI de paginação + escopo; testes.
+
+### Acessibilidade WCAG 2.2 (#61)
+- `crate::a11y`: `widget_info`, `announce`/live region AccessKit, contraste
+  WCAG AA testado, `contrast_ratio`.
+- `Tema::AltoContraste`; `reduce_motion`; escala global ≥200% (`set_zoom_factor`);
+  `ALVO_MINIMO` 24→44; versículos focáveis; atalhos documentados. Ver
+  `docs/proposta-60-61-64.md` e `docs/acessibilidade.md`. Faseado.
+
+### Menu nativo `muda` (#64)
+- Fila limitada `try_push` (`MAX_FILA_MENU`); poisoning tratado + logado +
+  `clear_poison`; `set_event_handler(None)` no shutdown/drop (`shutdown`,
+  `Drop`). 
+
 ## [1.4.0] — 2026-12-01 (em integração, próxima release)
 
 > Escopo do contrato `docs/final-seven-contract.md` (issues #28, #29, #30,

@@ -170,11 +170,83 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
         );
     } else {
+        // #60: `total` real (sem truncamento silencioso) + página atual.
+        let pagina = app.busca_pagina.max(1);
+        let total_paginas = app.busca_total_paginas.max(1);
         ui.label(
-            egui::RichText::new(format!("{} versículos para “{}”", resultados.len(), termo))
-                .size(13.0)
-                .color(p.ink_soft),
+            egui::RichText::new(format!(
+                "{} de {} versículos para “{}” · página {}/{}",
+                resultados.len(),
+                app.busca_total,
+                termo,
+                pagina.min(total_paginas),
+                total_paginas
+            ))
+            .size(13.0)
+            .color(p.ink_soft),
         );
+        ui.add_space(10.0);
+
+        // ---- Escopo opcional (#60): inclui anotações/favoritos ----
+        ui.horizontal_wrapped(|ui| {
+            let escopos = [
+                (crate::data::models::EscopoBusca::Versiculos, "Versículos"),
+                (crate::data::models::EscopoBusca::Favoritos, "Favoritos"),
+                (crate::data::models::EscopoBusca::Anotacoes, "Anotações"),
+                (crate::data::models::EscopoBusca::Todos, "Tudo"),
+            ];
+            let atual = app.busca_escopo;
+            let rotulo_atual = escopos
+                .iter()
+                .find(|(e, _)| *e == atual)
+                .map(|(_, n)| *n)
+                .unwrap_or("Versículos");
+            egui::ComboBox::from_id_salt("busca-escopo")
+                .selected_text(egui::RichText::new(rotulo_atual).color(p.ink))
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (valor, nome) in escopos {
+                        let ativo = app.busca_escopo == valor;
+                        let rotulo = if ativo {
+                            egui::RichText::new(nome).color(p.gold).strong()
+                        } else {
+                            egui::RichText::new(nome).color(p.ink)
+                        };
+                        if ui.selectable_label(ativo, rotulo).clicked() {
+                            app.set_busca_escopo(valor);
+                        }
+                    }
+                });
+        });
+
+        // ---- Paginação (#60) ----
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let pode_voltar = app.busca_pagina > 1;
+            let pode_avancar = app.busca_pagina < app.busca_total_paginas.max(1);
+            if ui
+                .add_enabled(pode_voltar, egui::Button::new("Página anterior"))
+                .clicked()
+            {
+                app.busca_pagina_anterior();
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "Página {} de {}",
+                    app.busca_pagina.max(1),
+                    app.busca_total_paginas.max(1)
+                ))
+                .size(12.0)
+                .color(p.ink_soft),
+            );
+            if ui
+                .add_enabled(pode_avancar, egui::Button::new("Próxima página"))
+                .clicked()
+            {
+                app.busca_pagina_proxima();
+            }
+        });
+
         ui.add_space(10.0);
 
         for r in &resultados {
@@ -233,5 +305,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 fn agendar(app: &mut BibliaApp) {
     app.busca_executada = false;
     app.busca_resultados.clear();
+    app.busca_pagina = 1; // #60: nova busca volta à primeira página
     app.busca_pendente = Some(std::time::Instant::now());
 }

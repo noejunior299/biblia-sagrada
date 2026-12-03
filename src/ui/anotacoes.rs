@@ -61,16 +61,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.separator();
     ui.add_space(12.0);
 
-    let termo = app.anotacoes_termo.trim().to_lowercase();
+    // #60 `normalizar` consistente (minúsculas sem diacríticos), não só lowercase.
+    let termo = crate::util::normalizar(app.anotacoes_termo.trim());
     let mut itens: Vec<Anotacao> = app
         .anotacoes
         .iter()
         .filter(|a| {
             termo.is_empty()
-                || a.titulo.to_lowercase().contains(termo.as_str())
-                || a.conteudo.to_lowercase().contains(termo.as_str())
-                || a.texto.to_lowercase().contains(termo.as_str())
-                || a.livro_nome.to_lowercase().contains(termo.as_str())
+                || crate::util::normalizar(&a.titulo).contains(termo.as_str())
+                || crate::util::normalizar(&a.conteudo).contains(termo.as_str())
+                || crate::util::normalizar(&a.texto).contains(termo.as_str())
+                || crate::util::normalizar(&a.livro_nome).contains(termo.as_str())
         })
         .cloned()
         .collect();

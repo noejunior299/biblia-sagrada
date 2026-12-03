@@ -128,6 +128,9 @@ pub enum Tema {
     Claro,
     Escuro,
     Sistema,
+    /// Alto contraste (WCAG 1.4.6 / 1.4.11): texto e bordas com contraste
+    /// elevado para baixa visão. Persistido como `alto_contraste`.
+    AltoContraste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +169,10 @@ pub struct Configuracoes {
     pub backup_automatico: bool,
     pub notificacao_versiculo_dia: bool,
     pub formato_exportacao: String,
+    /// `prefers-reduced-motion` (WCAG 2.3.3 / 2.2.2): desliga animações.
+    pub reduce_motion: bool,
+    /// Escala global da interface (zoom do egui); ≥200% suportado.
+    pub escala_global: f32,
 }
 
 impl Default for Configuracoes {
@@ -179,6 +186,8 @@ impl Default for Configuracoes {
             backup_automatico: true,
             notificacao_versiculo_dia: true,
             formato_exportacao: "json".to_string(),
+            reduce_motion: false,
+            escala_global: 1.0,
         }
     }
 }
@@ -206,4 +215,127 @@ pub enum BibliaError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Outro(String),
+}
+
+// ---------------------------------------------------------------------------
+// Busca paginada (#60): pagina/limite/offset + total + relevância (bm25).
+
+/// Limite padrão de itens por página quando não especificado (#60).
+///
+/// Substitui o antigo `LIMIT 100` silencioso; o total real é devolvido em
+/// [`ResultadoPagina::total`] e o limite é configurável (nunca trunca calado).
+pub const LIMITE_BUSCA_PADRAO: u32 = 50;
+
+/// Limite máximo de itens por página (proteção; #60). `limite` é truncado a
+/// este valor. `limite == 0` significa “sem limite” (todos os resultados).
+pub const LIMITE_BUSCA_MAXIMO: u32 = 500;
+
+/// Escopo opcional da busca (#60): inclui `anotacoes`/`favoritos`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EscopoBusca {
+    /// Busca apenas no texto dos versículos (padrão).
+    #[default]
+    Versiculos,
+    /// Restringe a versículos marcados como favoritos.
+    Favoritos,
+    /// Restringe a versículos que têm anotação. Para casar no **conteúdo**
+    /// da anotação (normalizado), use `SqliteBibliaService::buscar_anotacoes`.
+    Anotacoes,
+    /// Inclui versículos favoritos **ou** anotados.
+    Todos,
+}
+
+/// Parâmetros de paginação (#60): `pagina`/`limite`/`offset`.
+///
+/// `pagina` é 1-based. `offset`, se `Some`, sobrepõe o `offset` derivado de
+/// `pagina * limite`. `limite == 0` desativa a paginação (sem `LIMIT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paginacao {
+    /// Página 1-based (usada quando `offset` é `None`).
+    pub pagina: u32,
+    /// Itens por página; `0` = sem limite; truncado a [`LIMITE_BUSCA_MAXIMO`].
+    pub limite: u32,
+    /// Deslocamento explícito; `None` = `(pagina.saturating_sub(1)) * limite`.
+    pub offset: Option<u32>,
+}
+
+impl Default for Paginacao {
+    fn default() -> Self {
+        Self {
+            pagina: 1,
+            limite: LIMITE_BUSCA_PADRAO,
+            offset: None,
+        }
+    }
+}
+
+impl Paginacao {
+    /// Página `pagina` (1-based) com `limite` itens.
+    pub fn nova(pagina: u32, limite: u32) -> Self {
+        Self {
+            pagina: pagina.max(1),
+            limite,
+            offset: None,
+        }
+    }
+
+    /// Alias explícito de [`Paginacao::nova`] (nome do critério #60).
+    pub fn pagina(pagina: u32, limite: u32) -> Self {
+        Self::nova(pagina, limite)
+    }
+
+    /// `offset` explícito + `limite`.
+    pub fn offset(limite: u32, offset: u32) -> Self {
+        Self {
+            pagina: 1,
+            limite,
+            offset: Some(offset),
+        }
+    }
+
+    /// Sem limite: devolve todos os resultados (nenhum truncamento).
+    pub fn sem_limite() -> Self {
+        Self {
+            pagina: 1,
+            limite: 0,
+            offset: None,
+        }
+    }
+
+    /// `limite` efetivo após clamp; `None` = sem limite (`limite == 0`).
+    pub fn limite_efetivo(&self) -> Option<u32> {
+        if self.limite == 0 {
+            None
+        } else {
+            Some(self.limite.min(LIMITE_BUSCA_MAXIMO))
+        }
+    }
+
+    /// `offset` efetivo (explícito ou derivado de `pagina`).
+    pub fn offset_efetivo(&self) -> u32 {
+        if let Some(o) = self.offset {
+            return o;
+        }
+        let pagina = self.pagina.max(1);
+        match self.limite_efetivo() {
+            Some(l) => pagina.saturating_sub(1).saturating_mul(l),
+            None => 0,
+        }
+    }
+}
+
+/// Página de resultados (#60): itens + `total` + metadados.
+#[derive(Debug, Clone, Default)]
+pub struct ResultadoPagina {
+    pub itens: Vec<ResultadoBusca>,
+    /// Total de resultados que casam com a busca, **sem** aplicar paginação.
+    pub total: i64,
+    /// Página 1-based devolvida.
+    pub pagina: u32,
+    /// Limite efetivo aplicado (`0` = sem limite).
+    pub limite: u32,
+    /// `offset` efetivo aplicado.
+    pub offset: u32,
+    /// Total de páginas (`ceil(total/limite)`; `1` quando sem limite ou vazio).
+    pub total_paginas: u32,
 }

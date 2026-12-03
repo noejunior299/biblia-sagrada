@@ -24,9 +24,9 @@ use serde_json::{json, Value};
 /// Reexportado para quem usa `crate::data::service::EstadoImportacao`.
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
-    Anotacao, BibliaError, Configuracoes, Estatisticas, FamiliaFonte, Favorito, Historico,
-    HistoricoVersiculo, Livro, Result, ResultadoBusca, TamanhoFonte, Tema, Testamento, Versiculo,
-    VERSAO_EXPORTACAO,
+    Anotacao, BibliaError, Configuracoes, EscopoBusca, Estatisticas, FamiliaFonte, Favorito,
+    Historico, HistoricoVersiculo, Livro, Paginacao, Result, ResultadoBusca, ResultadoPagina,
+    TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -150,6 +150,8 @@ const CONFIG_PADRAO: &[(&str, &str)] = &[
     ("backup_automatico", "true"),
     ("notificacao_versiculo_dia", "true"),
     ("formato_exportacao", "json"),
+    ("reduce_motion", "false"),
+    ("escala_global", "1.0"),
 ];
 
 /// Aliases aceitos pelo parser de referência. O alvo é sempre uma abreviação
@@ -315,6 +317,18 @@ impl SqliteBibliaService {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
              PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON;",
+        )?;
+        // #60 `normalizar` consistente: mesma normalização (minúsculas sem
+        // diacríticos, `crate::util::normalizar`) no SQL e no app.
+        conn.create_scalar_function(
+            "normalizar",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let s: String = ctx.get(0)?;
+                Ok(normalizar(&s))
+            },
         )?;
         conn.execute_batch(SCHEMA_SQL)?;
         inserir_configuracoes_padrao(&conn)?;
@@ -540,7 +554,13 @@ impl SqliteBibliaService {
             .map_err(Into::into)
     }
 
-    /// FTS5 com MATCH sanitizado; filtros opcionais e limite de 100 resultados.
+    /// FTS5 com MATCH sanitizado; filtros opcionais; relevância `bm25`.
+    ///
+    /// **Sem truncamento silencioso** (#60): o antigo `LIMIT 100` fixo foi
+    /// removido. Esta função conveniência devolve **todos** os resultados
+    /// ordenados por relevância (`ORDER BY bm25`). Para paginação real
+    /// (`pagina`/`limite`/`offset`) + `total`, use
+    /// [`SqliteBibliaService::buscar_paginado`].
     pub fn buscar(
         &self,
         termo: &str,
@@ -548,32 +568,248 @@ impl SqliteBibliaService {
         testamento: Option<Testamento>,
         exata: bool,
     ) -> Result<Vec<ResultadoBusca>> {
-        let consulta = match consulta_fts(termo, exata) {
-            Some(c) => c,
-            None => return Ok(Vec::new()),
+        Ok(self
+            .buscar_paginado(
+                termo,
+                livro_id,
+                testamento,
+                exata,
+                EscopoBusca::Versiculos,
+                Paginacao::sem_limite(),
+            )?
+            .itens)
+    }
+
+    /// Busca paginada (#60): `pagina`/`limite`/`offset` + `total` + relevância.
+    ///
+    /// - `ORDER BY bm25(versiculos_fts)` no FTS5 (`rank`); fallback `LIKE`
+    ///   mantém ordem canônica e mesma paginação/`total`.
+    /// - `escopo` opcional: `Favoritos`/`Anotacoes`/`Todos` (inclui
+    ///   `favoritos`/`anotacoes`) ou `Versiculos`.
+    /// - `normalizar` consistente (minúsculas sem diacríticos).
+    /// - `limite` configurável (padrão [`crate::data::models::LIMITE_BUSCA_PADRAO`],
+    ///   máximo [`crate::data::models::LIMITE_BUSCA_MAXIMO`], `0` = sem limite);
+    ///   `offset` explícito sobrepõe `pagina`. Nada é truncado silenciosamente:
+    ///   `ResultadoPagina::total` informa o total real.
+    #[allow(clippy::too_many_arguments)]
+    pub fn buscar_paginado(
+        &self,
+        termo: &str,
+        livro_id: Option<i64>,
+        testamento: Option<Testamento>,
+        exata: bool,
+        escopo: EscopoBusca,
+        paginacao: Paginacao,
+    ) -> Result<ResultadoPagina> {
+        let pagina = paginacao.pagina.max(1);
+        let offset = paginacao.offset_efetivo();
+        let limite = paginacao.limite_efetivo().unwrap_or(0); // 0 = sem limite
+
+        let pagina_vazia = || ResultadoPagina {
+            itens: Vec::new(),
+            total: 0,
+            pagina,
+            limite,
+            offset,
+            total_paginas: 1,
         };
 
-        let mut sql = format!(
-            "SELECT {COLUNAS_BUSCA} FROM versiculos_fts \
-             JOIN versiculos v ON versiculos_fts.rowid = v.id \
-             JOIN livros l ON v.livro_id = l.id \
-             WHERE versiculos_fts MATCH ?"
-        );
-        // Valores dos filtros são i64/enums — seguros para interpolação.
-        if let Some(id) = livro_id {
-            sql.push_str(&format!(" AND v.livro_id = {id}"));
-        }
-        if let Some(t) = testamento {
-            sql.push_str(&format!(" AND l.testamento = '{}'", t.as_str()));
-        }
-        sql.push_str(" ORDER BY l.ordem, v.capitulo, v.numero LIMIT 100");
+        let consulta = match consulta_fts(termo, exata) {
+            Some(c) => c,
+            None => return Ok(pagina_vazia()),
+        };
+
+        // Filtros seguros (i64/enums interpolados; MATCH sempre parametrizado).
+        let filtros = filtros_busca(livro_id, testamento, escopo);
+        let paginacao_sql = paginacao_sql(limite, offset);
 
         if self.fts {
-            if let Ok(resultados) = self.executar_busca(&sql, Some(&consulta)) {
-                return Ok(resultados);
+            let fts = format!(
+                "FROM versiculos_fts \
+                 JOIN versiculos v ON versiculos_fts.rowid = v.id \
+                 JOIN livros l ON v.livro_id = l.id \
+                 WHERE versiculos_fts MATCH ?{filtros}"
+            );
+            // total (sem paginação)
+            let sql_total = format!("SELECT COUNT(*) {fts}");
+            if let Ok(total) = self
+                .conn
+                .query_row(&sql_total, params![&consulta], |r| r.get::<_, i64>(0))
+            {
+                let sql = format!(
+                    "SELECT {COLUNAS_BUSCA} {fts} ORDER BY bm25(versiculos_fts){paginacao_sql}"
+                );
+                if let Ok(itens) = self.executar_busca(&sql, Some(&consulta)) {
+                    return Ok(montar_pagina(itens, total, pagina, limite, offset));
+                }
             }
+            // cai para LIKE se o FTS falhar
         }
-        self.buscar_like(termo, livro_id, testamento, exata)
+
+        self.buscar_like_paginado(
+            termo,
+            livro_id,
+            testamento,
+            exata,
+            escopo,
+            paginacao_sql,
+            pagina,
+            limite,
+            offset,
+        )
+    }
+
+    /// Fallback `LIKE` (sem FTS5) com `normalizar` + paginação + `total` (#60).
+    #[allow(clippy::too_many_arguments)]
+    fn buscar_like_paginado(
+        &self,
+        termo: &str,
+        livro_id: Option<i64>,
+        testamento: Option<Testamento>,
+        exata: bool,
+        escopo: EscopoBusca,
+        paginacao_sql: String,
+        pagina: u32,
+        limite: u32,
+        offset: u32,
+    ) -> Result<ResultadoPagina> {
+        let partes: Vec<String> = if exata {
+            let t = termo.trim();
+            if t.is_empty() {
+                return Ok(ResultadoPagina {
+                    itens: Vec::new(),
+                    total: 0,
+                    pagina,
+                    limite,
+                    offset,
+                    total_paginas: 1,
+                });
+            }
+            vec![normalizar(t)]
+        } else {
+            palavras(termo)
+                .into_iter()
+                .map(|p| normalizar(&p))
+                .collect()
+        };
+        if partes.is_empty() {
+            return Ok(ResultadoPagina {
+                itens: Vec::new(),
+                total: 0,
+                pagina,
+                limite,
+                offset,
+                total_paginas: 1,
+            });
+        }
+
+        let filtros = filtros_busca(livro_id, testamento, escopo);
+        let mut onde = String::from("WHERE 1=1");
+        for parte in &partes {
+            let padrao = literal_sql(&format!("%{}%", escapar_like(parte)));
+            onde.push_str(&format!(
+                " AND normalizar(v.texto) LIKE {padrao} ESCAPE '\\'"
+            ));
+        }
+        onde.push_str(&filtros);
+
+        let from = format!("FROM versiculos v JOIN livros l ON v.livro_id = l.id {onde}");
+        let total: i64 = self
+            .conn
+            .query_row(&format!("SELECT COUNT(*) {from}"), [], |r| r.get(0))?;
+        let sql = format!(
+            "SELECT {COLUNAS_BUSCA} {from} ORDER BY l.ordem, v.capitulo, v.numero{paginacao_sql}"
+        );
+        let itens = self.executar_busca(&sql, None)?;
+        Ok(montar_pagina(itens, total, pagina, limite, offset))
+    }
+
+    /// Busca em **anotações** (#60): `normalizar` consistente + paginação + `total`.
+    ///
+    /// Casa com `titulo`, `conteudo`, `texto` do versículo e `livro_nome`
+    /// (normalizados, sem acento/minúsculas). Devolve o versículo anotado
+    /// como `ResultadoBusca`. `total` = versículos distintos que casam.
+    pub fn buscar_anotacoes(&self, termo: &str, paginacao: Paginacao) -> Result<ResultadoPagina> {
+        let needle = normalizar(termo.trim());
+        let pagina = paginacao.pagina.max(1);
+        let offset = paginacao.offset_efetivo();
+        let limite = paginacao.limite_efetivo().unwrap_or(0);
+        if needle.is_empty() {
+            return Ok(ResultadoPagina {
+                itens: Vec::new(),
+                total: 0,
+                pagina,
+                limite,
+                offset,
+                total_paginas: 1,
+            });
+        }
+        let padrao = literal_sql(&format!("%{}%", escapar_like(&needle)));
+        let onde = format!(
+            "WHERE normalizar(a.titulo) LIKE {padrao} ESCAPE '\\' \
+             OR normalizar(a.conteudo) LIKE {padrao} ESCAPE '\\' \
+             OR normalizar(v.texto) LIKE {padrao} ESCAPE '\\' \
+             OR normalizar(l.nome) LIKE {padrao} ESCAPE '\\'"
+        );
+        let casam = format!(
+            "FROM anotacoes a \
+             JOIN versiculos v ON a.versiculo_id = v.id \
+             JOIN livros l ON v.livro_id = l.id {onde}"
+        );
+        // total = versículos distintos que casam.
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(DISTINCT a.versiculo_id) {casam}"),
+            [],
+            |r| r.get(0),
+        )?;
+        let paginacao_sql = paginacao_sql(limite, offset);
+        let from = format!(
+            "FROM versiculos v JOIN livros l ON v.livro_id = l.id \
+             WHERE v.id IN (SELECT a.versiculo_id {casam})"
+        );
+        let sql = format!(
+            "SELECT {COLUNAS_BUSCA} {from} ORDER BY l.ordem, v.capitulo, v.numero{paginacao_sql}"
+        );
+        let itens = self.executar_busca(&sql, None)?;
+        Ok(montar_pagina(itens, total, pagina, limite, offset))
+    }
+
+    /// Busca em **favoritos** (#60): `normalizar` consistente + paginação + `total`.
+    pub fn buscar_favoritos(&self, termo: &str, paginacao: Paginacao) -> Result<ResultadoPagina> {
+        let needle = normalizar(termo.trim());
+        let pagina = paginacao.pagina.max(1);
+        let offset = paginacao.offset_efetivo();
+        let limite = paginacao.limite_efetivo().unwrap_or(0);
+        if needle.is_empty() {
+            return Ok(ResultadoPagina {
+                itens: Vec::new(),
+                total: 0,
+                pagina,
+                limite,
+                offset,
+                total_paginas: 1,
+            });
+        }
+        let padrao = literal_sql(&format!("%{}%", escapar_like(&needle)));
+        let onde = format!(
+            "WHERE normalizar(v.texto) LIKE {padrao} ESCAPE '\\' \
+             OR normalizar(l.nome) LIKE {padrao} ESCAPE '\\' \
+             OR normalizar(l.abreviacao) LIKE {padrao} ESCAPE '\\'"
+        );
+        let from = format!(
+            "FROM favoritos f \
+             JOIN versiculos v ON f.versiculo_id = v.id \
+             JOIN livros l ON v.livro_id = l.id {onde}"
+        );
+        let total: i64 = self
+            .conn
+            .query_row(&format!("SELECT COUNT(*) {from}"), [], |r| r.get(0))?;
+        let paginacao_sql = paginacao_sql(limite, offset);
+        let sql = format!(
+            "SELECT {COLUNAS_BUSCA} {from} ORDER BY l.ordem, v.capitulo, v.numero{paginacao_sql}"
+        );
+        let itens = self.executar_busca(&sql, None)?;
+        Ok(montar_pagina(itens, total, pagina, limite, offset))
     }
 
     fn executar_busca(&self, sql: &str, consulta: Option<&str>) -> Result<Vec<ResultadoBusca>> {
@@ -595,45 +831,6 @@ impl SqliteBibliaService {
             });
         }
         Ok(resultados)
-    }
-
-    /// Fallback quando FTS5 não está disponível ou a consulta MATCH falha.
-    fn buscar_like(
-        &self,
-        termo: &str,
-        livro_id: Option<i64>,
-        testamento: Option<Testamento>,
-        exata: bool,
-    ) -> Result<Vec<ResultadoBusca>> {
-        let partes: Vec<String> = if exata {
-            let t = termo.trim();
-            if t.is_empty() {
-                return Ok(Vec::new());
-            }
-            vec![t.to_string()]
-        } else {
-            palavras(termo)
-        };
-        if partes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut sql = format!(
-            "SELECT {COLUNAS_BUSCA} FROM versiculos v \
-             JOIN livros l ON v.livro_id = l.id WHERE 1=1"
-        );
-        for parte in &partes {
-            let padrao = literal_sql(&format!("%{}%", escapar_like(parte)));
-            sql.push_str(&format!(" AND v.texto LIKE {padrao} ESCAPE '\\'"));
-        }
-        if let Some(id) = livro_id {
-            sql.push_str(&format!(" AND v.livro_id = {id}"));
-        }
-        if let Some(t) = testamento {
-            sql.push_str(&format!(" AND l.testamento = '{}'", t.as_str()));
-        }
-        sql.push_str(" ORDER BY l.ordem, v.capitulo, v.numero LIMIT 100");
-        self.executar_busca(&sql, None)
     }
 
     pub fn favoritos(&self) -> Result<Vec<Favorito>> {
@@ -1048,6 +1245,14 @@ impl SqliteBibliaService {
             .or_else(|| valores.get("mostrar_numeros_versiculos"))
         {
             cfg.mostrar_numeros = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+        }
+        if let Some(v) = valores.get("reduce_motion") {
+            cfg.reduce_motion = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+        }
+        if let Some(v) = valores.get("escala_global") {
+            if let Ok(escala) = v.trim().parse::<f32>() {
+                cfg.escala_global = escala.clamp(0.5, 3.0);
+            }
         }
         if let Some(v) = valores.get("versao_biblia") {
             cfg.versao_biblia = v.clone();
@@ -1671,6 +1876,7 @@ fn parse_tema(s: &str) -> Tema {
     match s.trim().to_ascii_lowercase().as_str() {
         "escuro" => Tema::Escuro,
         "sistema" => Tema::Sistema,
+        "alto_contraste" | "alto-contraste" | "alto contraste" | "contraste" => Tema::AltoContraste,
         _ => Tema::Claro,
     }
 }
@@ -1698,6 +1904,7 @@ fn tema_para_str(t: Tema) -> &'static str {
         Tema::Claro => "claro",
         Tema::Escuro => "escuro",
         Tema::Sistema => "sistema",
+        Tema::AltoContraste => "alto_contraste",
     }
 }
 
@@ -1715,6 +1922,72 @@ fn familia_para_str(f: FamiliaFonte) -> &'static str {
         FamiliaFonte::Serif => "serif",
         FamiliaFonte::Sans => "sans",
         FamiliaFonte::Mono => "mono",
+    }
+}
+
+/// Filtros opcionais de busca (#60), seguros para interpolação (i64/enums).
+fn filtros_busca(
+    livro_id: Option<i64>,
+    testamento: Option<Testamento>,
+    escopo: EscopoBusca,
+) -> String {
+    let mut sql = String::new();
+    if let Some(id) = livro_id {
+        sql.push_str(&format!(" AND v.livro_id = {id}"));
+    }
+    if let Some(t) = testamento {
+        sql.push_str(&format!(" AND l.testamento = '{}'", t.as_str()));
+    }
+    match escopo {
+        EscopoBusca::Versiculos => {}
+        EscopoBusca::Favoritos => {
+            sql.push_str(" AND v.id IN (SELECT versiculo_id FROM favoritos)");
+        }
+        EscopoBusca::Anotacoes => {
+            sql.push_str(" AND v.id IN (SELECT versiculo_id FROM anotacoes)");
+        }
+        EscopoBusca::Todos => {
+            sql.push_str(
+                " AND (v.id IN (SELECT versiculo_id FROM favoritos)                  OR v.id IN (SELECT versiculo_id FROM anotacoes))",
+            );
+        }
+    }
+    sql
+}
+
+/// `LIMIT ? OFFSET ?` (#60); `limite == 0` = sem limite.
+fn paginacao_sql(limite: u32, offset: u32) -> String {
+    if limite == 0 {
+        if offset == 0 {
+            String::new()
+        } else {
+            format!(" LIMIT -1 OFFSET {offset}")
+        }
+    } else {
+        format!(" LIMIT {limite} OFFSET {offset}")
+    }
+}
+
+/// Monta `ResultadoPagina` com `total` real e `total_paginas` (#60).
+fn montar_pagina(
+    itens: Vec<ResultadoBusca>,
+    total: i64,
+    pagina: u32,
+    limite: u32,
+    offset: u32,
+) -> ResultadoPagina {
+    let total_paginas = if limite == 0 || total <= 0 {
+        1
+    } else {
+        (((total as u32).saturating_add(limite - 1)) / limite).max(1)
+    };
+    ResultadoPagina {
+        itens,
+        total: total.max(0),
+        pagina,
+        limite,
+        offset,
+        total_paginas,
     }
 }
 
@@ -1742,7 +2015,12 @@ fn consulta_fts(termo: &str, exata: bool) -> Option<String> {
     if partes.is_empty() {
         return None;
     }
-    let escapadas: Vec<String> = partes.iter().map(|p| p.replace('"', "\"\"")).collect();
+    // #60 `normalizar` consistente (minúsculas sem diacríticos), como no
+    // SQL/fallback e no app; o tokenizer unicode61 já é tolerante. Escapa aspas.
+    let escapadas: Vec<String> = partes
+        .iter()
+        .map(|p| normalizar(p).replace('"', "\"\""))
+        .collect();
     if exata {
         Some(format!("\"{}\"", escapadas.join(" ")))
     } else {
@@ -1813,7 +2091,8 @@ mod testes {
         let s = servico();
         let resultados = s.buscar("Deus", None, None, false).unwrap();
         assert!(!resultados.is_empty());
-        assert!(resultados.len() <= 100);
+        // #60: `buscar` não trunca mais em 100 silenciosamente; `buscar_paginado`
+        // devolve `total`. Sem limite aqui.
         assert!(resultados
             .iter()
             .all(|r| r.texto.to_ascii_lowercase().contains("deus")));
@@ -1839,6 +2118,126 @@ mod testes {
             .unwrap();
         assert!(!nt.is_empty());
         assert!(nt.iter().all(|r| r.testamento == Testamento::Novo));
+    }
+
+    #[test]
+    fn busca_paginada_total_bm25_e_escopo() {
+        let s = servico();
+
+        // total real, sem truncamento silencioso; relevância bm25.
+        let pagina1 = s
+            .buscar_paginado(
+                "Deus",
+                None,
+                None,
+                false,
+                EscopoBusca::Versiculos,
+                Paginacao::nova(1, 5),
+            )
+            .unwrap();
+        assert_eq!(pagina1.itens.len(), 5.min(pagina1.total.max(0) as usize));
+        assert!(pagina1.total >= 5);
+        assert_eq!(pagina1.limite, 5);
+        assert_eq!(pagina1.offset, 0);
+        assert_eq!(pagina1.pagina, 1);
+        assert!(pagina1.total_paginas >= 1);
+
+        // pagina/limite/offset: página 2 não repete a página 1.
+        let pagina2 = s
+            .buscar_paginado(
+                "Deus",
+                None,
+                None,
+                false,
+                EscopoBusca::Versiculos,
+                Paginacao::nova(2, 5),
+            )
+            .unwrap();
+        assert_eq!(pagina2.offset, 5);
+        assert_eq!(pagina2.total, pagina1.total);
+        if pagina1.total > 5 {
+            let ids1: Vec<i64> = pagina1.itens.iter().map(|r| r.versiculo_id).collect();
+            let ids2: Vec<i64> = pagina2.itens.iter().map(|r| r.versiculo_id).collect();
+            assert!(ids1.iter().all(|id| !ids2.contains(id)));
+        }
+
+        // offset explícito sobrepõe página.
+        let com_offset = s
+            .buscar_paginado(
+                "Deus",
+                None,
+                None,
+                false,
+                EscopoBusca::Versiculos,
+                Paginacao::offset(5, 5),
+            )
+            .unwrap();
+        assert_eq!(com_offset.offset, 5);
+
+        // escopo opcional: favoritos.
+        let primeiro = s
+            .buscar("Deus", None, None, false)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        s.toggle_favorito(primeiro.versiculo_id).unwrap();
+        let so_favoritos = s
+            .buscar_paginado(
+                "Deus",
+                None,
+                None,
+                false,
+                EscopoBusca::Favoritos,
+                Paginacao::default(),
+            )
+            .unwrap();
+        assert!(!so_favoritos.itens.is_empty());
+        assert!(so_favoritos
+            .itens
+            .iter()
+            .all(|r| r.versiculo_id == primeiro.versiculo_id));
+
+        // escopo opcional: anotacoes (e casamento no conteúdo normalizado).
+        s.salvar_anotacao(primeiro.versiculo_id, "Título", "Reflexão sobre Deus")
+            .unwrap();
+        let so_anotacoes = s
+            .buscar_paginado(
+                "Deus",
+                None,
+                None,
+                false,
+                EscopoBusca::Anotacoes,
+                Paginacao::default(),
+            )
+            .unwrap();
+        assert!(!so_anotacoes.itens.is_empty());
+
+        // `normalizar` consistente também na busca em anotações (sem acento).
+        let anotacoes = s
+            .buscar_anotacoes("reflexao", Paginacao::default())
+            .unwrap();
+        assert!(!anotacoes.itens.is_empty());
+        assert!(anotacoes.total >= 1);
+    }
+
+    #[test]
+    fn busca_favoritos_normaliza_acentos() {
+        let s = servico();
+        let versiculos = s.versiculos(1, 1).unwrap();
+        let alvo = versiculos.first().unwrap().id;
+        s.toggle_favorito(alvo).unwrap();
+        // buscar_favoritos usa `normalizar` (minúsculas sem diacríticos):
+        // "principio" encontra "princípio".
+        let r = s
+            .buscar_favoritos("principio", Paginacao::default())
+            .unwrap();
+        assert!(
+            r.total >= 1,
+            "esperava match normalizado, total={}",
+            r.total
+        );
+        assert!(r.itens.iter().any(|x| x.versiculo_id == alvo));
     }
 
     #[test]
