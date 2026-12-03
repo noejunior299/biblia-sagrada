@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -431,9 +431,13 @@ impl SqliteBibliaService {
         }
 
         let versao: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if versao < 1 {
-            conn.execute_batch("PRAGMA user_version = 1;")?;
+        if versao < VERSAO_SCHEMA {
+            // Migração v1 → v2 (#58/#59); v1 → v1 era só `user_version = 1`.
+            migrar_v1_para_v2(&conn)?;
+            conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
+        // Planos embutidos offline (#59): idempotente; precisa de `livros`.
+        semear_planos_embutidos(&conn)?;
 
         // #43: após a importação/reindexação, devolve o `-wal` ao tamanho
         // mínimo. `synchronous=NORMAL` (acima) permanece inalterado.
@@ -676,28 +680,197 @@ impl SqliteBibliaService {
     }
 
     pub fn favoritos(&self) -> Result<Vec<Favorito>> {
-        let mut stmt = self.conn.prepare(
+        self.favoritos_filtrados(CorFiltro::Qualquer, None, OrdenarFavoritos::Recente)
+    }
+
+    /// Favoritos com filtro por cor/tag e ordenação (issue #58).
+    ///
+    /// `cor`: `Qualquer` sem filtro, `SemCor` só binários, `Cor(c)` cor exata.
+    /// `tag`: nome da tag (case-insensitive); `None` sem filtro de tag.
+    pub fn favoritos_filtrados(
+        &self,
+        cor: CorFiltro,
+        tag: Option<&str>,
+        ordem: OrdenarFavoritos,
+    ) -> Result<Vec<Favorito>> {
+        let mut condicoes = String::new();
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        match &cor {
+            CorFiltro::Qualquer => {}
+            CorFiltro::SemCor => condicoes.push_str(" AND f.cor IS NULL"),
+            CorFiltro::Cor(c) => {
+                condicoes.push_str(" AND f.cor = ?");
+                args.push(rusqlite::types::Value::Text(c.clone()));
+            }
+        }
+        if let Some(tag) = tag {
+            condicoes.push_str(
+                " AND EXISTS (SELECT 1 FROM favorito_tags ft                  JOIN tags t ON t.id = ft.tag_id                  WHERE ft.favorito_id = f.id AND t.nome = ? COLLATE NOCASE)",
+            );
+            args.push(rusqlite::types::Value::Text(tag.trim().to_string()));
+        }
+        self.consultar_favoritos(&condicoes, ordem_sql_favoritos(ordem), args)
+    }
+
+    /// Favoritos por cor: `Some(cor)` cor exata, `None` só sem cor. (#58)
+    pub fn favoritos_por_cor(&self, cor: Option<&str>) -> Result<Vec<Favorito>> {
+        let filtro = match cor {
+            Some(c) => CorFiltro::Cor(c.to_string()),
+            None => CorFiltro::SemCor,
+        };
+        self.favoritos_filtrados(filtro, None, OrdenarFavoritos::Recente)
+    }
+
+    /// Favoritos com uma tag (case-insensitive). (#58)
+    pub fn favoritos_por_tag(&self, tag: &str) -> Result<Vec<Favorito>> {
+        self.favoritos_filtrados(CorFiltro::Qualquer, Some(tag), OrdenarFavoritos::Recente)
+    }
+
+    fn consultar_favoritos(
+        &self,
+        condicoes: &str,
+        ordem_sql: &str,
+        args: Vec<rusqlite::types::Value>,
+    ) -> Result<Vec<Favorito>> {
+        let sql = format!(
             "SELECT f.id, f.versiculo_id, f.criado_em, l.nome, l.abreviacao, \
-             v.capitulo, v.numero, v.texto, l.testamento \
+             v.capitulo, v.numero, v.texto, l.testamento, f.cor \
              FROM favoritos f \
              JOIN versiculos v ON f.versiculo_id = v.id \
              JOIN livros l ON v.livro_id = l.id \
-             ORDER BY f.criado_em DESC, f.id DESC",
+             WHERE 1=1 {condicoes} ORDER BY {ordem_sql}"
+        );
+        // Coleta as linhas base antes de anexar tags (libera o `stmt`).
+        let base: Vec<Favorito> = {
+            let mut stmt = self.conn.prepare(&sql)?;
+            let linhas = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+                Ok(Favorito {
+                    id: r.get(0)?,
+                    versiculo_id: r.get(1)?,
+                    criado_em: r.get(2)?,
+                    livro_nome: r.get(3)?,
+                    abreviacao: r.get(4)?,
+                    capitulo: r.get(5)?,
+                    versiculo_numero: r.get(6)?,
+                    texto: r.get(7)?,
+                    testamento: parse_testamento(&r.get::<_, String>(8)?),
+                    cor: r.get(9)?,
+                    tags: Vec::new(),
+                })
+            })?;
+            linhas.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut out = Vec::with_capacity(base.len());
+        for mut f in base {
+            f.tags = self.tags_do_favorito(f.id)?;
+            out.push(f);
+        }
+        Ok(out)
+    }
+
+    /// Tags de um favorito (pelo id da tabela `favoritos`), ordem alfabética.
+    fn tags_do_favorito(&self, favorito_id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.nome FROM favorito_tags ft \
+             JOIN tags t ON t.id = ft.tag_id \
+             WHERE ft.favorito_id = ?1 ORDER BY t.nome",
         )?;
-        let linhas = stmt.query_map([], |r| {
-            Ok(Favorito {
-                id: r.get(0)?,
-                versiculo_id: r.get(1)?,
-                criado_em: r.get(2)?,
-                livro_nome: r.get(3)?,
-                abreviacao: r.get(4)?,
-                capitulo: r.get(5)?,
-                versiculo_numero: r.get(6)?,
-                texto: r.get(7)?,
-                testamento: parse_testamento(&r.get::<_, String>(8)?),
-            })
-        })?;
+        let linhas = stmt.query_map(params![favorito_id], |r| r.get::<_, String>(0))?;
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// id da tabela `favoritos` para um versículo favoritado.
+    fn favorito_id_por_versiculo(&self, versiculo_id: i64) -> Result<Option<i64>> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM favoritos WHERE versiculo_id = ?1",
+                params![versiculo_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// Define a cor de um favorito (issue #58). `None`/vazio = sem cor
+    /// (favorito binário). Sem efeito se o versículo não é favorito.
+    pub fn definir_cor_favorito(&self, versiculo_id: i64, cor: Option<&str>) -> Result<()> {
+        let cor = cor.map(str::trim).filter(|c| !c.is_empty());
+        self.conn.execute(
+            "UPDATE favoritos SET cor = ?1 WHERE versiculo_id = ?2",
+            params![cor, versiculo_id],
+        )?;
+        Ok(())
+    }
+
+    /// Cor atual de um favorito; `None` se sem cor ou não favoritado.
+    pub fn cor_favorito(&self, versiculo_id: i64) -> Result<Option<String>> {
+        let cor: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT cor FROM favoritos WHERE versiculo_id = ?1",
+                params![versiculo_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(cor.flatten())
+    }
+
+    /// Lista todas as tags conhecidas, ordem alfabética. (#58)
+    pub fn tags(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT nome FROM tags ORDER BY nome")?;
+        let linhas = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Tags de um favorito (por `versiculo_id`), ordem alfabética. (#58)
+    pub fn tags_favorito(&self, versiculo_id: i64) -> Result<Vec<String>> {
+        match self.favorito_id_por_versiculo(versiculo_id)? {
+            Some(favorito_id) => self.tags_do_favorito(favorito_id),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Adiciona uma tag a um favorito (cria a tag se necessário). (#58)
+    ///
+    /// Erro se o versículo não é favorito. Tag vazia é ignorada.
+    pub fn adicionar_tag_favorito(&self, versiculo_id: i64, tag: &str) -> Result<()> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Ok(());
+        }
+        let favorito_id = self
+            .favorito_id_por_versiculo(versiculo_id)?
+            .ok_or_else(|| {
+                BibliaError::Outro(format!("versículo {versiculo_id} não é favorito"))
+            })?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+            params![tag],
+        )?;
+        let tag_id: i64 = self.conn.query_row(
+            "SELECT id FROM tags WHERE nome = ?1 COLLATE NOCASE",
+            params![tag],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO favorito_tags (favorito_id, tag_id) VALUES (?1, ?2)",
+            params![favorito_id, tag_id],
+        )?;
+        Ok(())
+    }
+
+    /// Remove uma tag de um favorito; a tag permanece no catálogo. (#58)
+    pub fn remover_tag_favorito(&self, versiculo_id: i64, tag: &str) -> Result<()> {
+        let tag = tag.trim();
+        if let Some(favorito_id) = self.favorito_id_por_versiculo(versiculo_id)? {
+            self.conn.execute(
+                "DELETE FROM favorito_tags WHERE favorito_id = ?1 \
+                 AND tag_id = (SELECT id FROM tags WHERE nome = ?2 COLLATE NOCASE)",
+                params![favorito_id, tag],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn is_favorito(&self, versiculo_id: i64) -> Result<bool> {
@@ -758,6 +931,362 @@ impl SqliteBibliaService {
             )?;
             Ok(true)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Planos de leitura (issue #59)
+    // ------------------------------------------------------------------
+
+    /// Todos os planos (embutidos + customizados), ordem alfabética.
+    pub fn planos(&self) -> Result<Vec<PlanoLeitura>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, nome, descricao, embutido, total_dias, inicio, criado_em \
+             FROM planos_leitura ORDER BY embutido DESC, nome",
+        )?;
+        let linhas = stmt.query_map([], plano_leitura_de)?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Um plano por id; `None` se não existe.
+    pub fn plano(&self, plano_id: i64) -> Result<Option<PlanoLeitura>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, nome, descricao, embutido, total_dias, inicio, criado_em \
+             FROM planos_leitura WHERE id = ?1",
+        )?;
+        let r = stmt
+            .query_row(params![plano_id], plano_leitura_de)
+            .optional()?;
+        Ok(r)
+    }
+
+    /// Um plano por `slug` (ex.: `biblia-1-ano`); `None` se não existe.
+    pub fn plano_por_slug(&self, slug: &str) -> Result<Option<PlanoLeitura>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, nome, descricao, embutido, total_dias, inicio, criado_em \
+             FROM planos_leitura WHERE slug = ?1",
+        )?;
+        let r = stmt.query_row(params![slug], plano_leitura_de).optional()?;
+        Ok(r)
+    }
+
+    /// Itens de um plano; `dia` filtra um dia (1-based) se `Some`.
+    /// Cada item traz `concluido` do `plano_progresso`.
+    pub fn plano_itens(&self, plano_id: i64, dia: Option<i32>) -> Result<Vec<PlanoItem>> {
+        let mut condicao = String::new();
+        let mut args: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(plano_id)];
+        if let Some(dia) = dia {
+            condicao = " AND pi.dia = ?".to_string();
+            args.push(rusqlite::types::Value::Integer(dia as i64));
+        }
+        let sql = format!(
+            "SELECT pi.plano_id, pi.dia, pi.livro_id, pi.capitulo, l.nome, l.abreviacao, \
+             EXISTS(SELECT 1 FROM plano_progresso pp WHERE pp.plano_id = pi.plano_id \
+                    AND pp.dia = pi.dia AND pp.livro_id = pi.livro_id \
+                    AND pp.capitulo = pi.capitulo) \
+             FROM plano_itens pi JOIN livros l ON l.id = pi.livro_id \
+             WHERE pi.plano_id = ?{condicao} ORDER BY pi.dia, l.ordem, pi.capitulo"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let linhas = stmt.query_map(rusqlite::params_from_iter(args), plano_item_de)?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Dia atual (1-based). Calendário desde `inicio`; `None`/não iniciado = 1.
+    /// Limitado a `1..=total_dias`. `total_dias == 0` => 1.
+    fn dia_atual(&self, plano: &PlanoLeitura) -> i32 {
+        let total = plano.total_dias.max(1);
+        let Some(inicio) = plano.inicio.as_deref() else {
+            return 1;
+        };
+        let Some(data_inicio) = parse_data(inicio) else {
+            return 1;
+        };
+        let hoje = Local::now().date_naive();
+        let decorridos = (hoje - data_inicio).num_days();
+        (decorridos + 1).clamp(1, total as i64) as i32
+    }
+
+    /// Leitura de um dia específico (1-based). `None` se o plano não existe.
+    pub fn plano_dia(&self, plano_id: i64, dia: i32) -> Result<Option<PlanoDia>> {
+        let Some(plano) = self.plano(plano_id)? else {
+            return Ok(None);
+        };
+        let itens = self.plano_itens(plano_id, Some(dia))?;
+        Ok(Some(PlanoDia {
+            plano_id,
+            dia,
+            total_dias: plano.total_dias,
+            itens,
+        }))
+    }
+
+    /// `plano_hoje` (issue #59): itens do dia atual do plano, com `concluido`.
+    /// `None` se o plano não existe. Plano vazio => `itens` vazio.
+    pub fn plano_hoje(&self, plano_id: i64) -> Result<Option<PlanoDia>> {
+        let Some(plano) = self.plano(plano_id)? else {
+            return Ok(None);
+        };
+        let dia = self.dia_atual(&plano);
+        let itens = self.plano_itens(plano_id, Some(dia))?;
+        Ok(Some(PlanoDia {
+            plano_id,
+            dia,
+            total_dias: plano.total_dias,
+            itens,
+        }))
+    }
+
+    /// `marcar_concluido` (issue #59): marca/desmarca um item do dia.
+    ///
+    /// Erro se o plano ou o item `(dia,livro_id,capitulo)` não existe.
+    /// `concluido=false` remove o registro.
+    pub fn marcar_concluido(
+        &self,
+        plano_id: i64,
+        dia: i32,
+        livro_id: i64,
+        capitulo: i32,
+        concluido: bool,
+    ) -> Result<()> {
+        let existe_item: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plano_itens WHERE plano_id = ?1 AND dia = ?2 \
+             AND livro_id = ?3 AND capitulo = ?4)",
+            params![plano_id, dia, livro_id, capitulo],
+            |r| r.get(0),
+        )?;
+        if !existe_item {
+            return Err(BibliaError::Outro(format!(
+                "item não encontrado no plano {plano_id}: dia {dia}, livro {livro_id}, capítulo {capitulo}"
+            )));
+        }
+        if concluido {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO plano_progresso \
+                 (plano_id, dia, livro_id, capitulo, concluido_em) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![plano_id, dia, livro_id, capitulo, agora_iso_local()],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM plano_progresso WHERE plano_id = ?1 AND dia = ?2 \
+                 AND livro_id = ?3 AND capitulo = ?4",
+                params![plano_id, dia, livro_id, capitulo],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `progresso` (issue #59): %, dias concluídos, streak, etc.
+    pub fn progresso(&self, plano_id: i64) -> Result<Progresso> {
+        let plano = self.plano(plano_id)?;
+        let total_dias = plano.as_ref().map(|p| p.total_dias).unwrap_or(0);
+        let dia_atual = plano.as_ref().map(|p| self.dia_atual(p)).unwrap_or(1);
+        let itens = self.plano_itens(plano_id, None)?;
+        let total_itens = itens.len() as i64;
+        let itens_concluidos = itens.iter().filter(|i| i.concluido).count() as i64;
+        let restante = total_itens - itens_concluidos;
+        let percentual = if total_itens == 0 {
+            0.0
+        } else {
+            itens_concluidos as f64 / total_itens as f64 * 100.0
+        };
+
+        // Dias com todos os itens concluídos.
+        let mut por_dia: std::collections::BTreeMap<i32, (i64, i64)> =
+            std::collections::BTreeMap::new();
+        for item in &itens {
+            let e = por_dia.entry(item.dia).or_insert((0, 0));
+            e.0 += 1;
+            if item.concluido {
+                e.1 += 1;
+            }
+        }
+        let dias_concluidos = por_dia.values().filter(|(tot, conc)| tot == conc).count() as i64;
+
+        let streak = self.streak_plano(plano_id)?;
+        Ok(Progresso {
+            plano_id,
+            dia_atual,
+            total_dias,
+            total_itens,
+            itens_concluidos,
+            restante,
+            percentual,
+            dias_concluidos,
+            streak,
+        })
+    }
+
+    /// Sequência de dias consecutivos (calendário local) com conclusões,
+    /// terminando hoje ou ontem. Usa `concluido_em`.
+    fn streak_plano(&self, plano_id: i64) -> Result<i64> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT substr(concluido_em, 1, 10) FROM plano_progresso WHERE plano_id = ?1",
+        )?;
+        let linhas = stmt.query_map(params![plano_id], |r| r.get::<_, String>(0))?;
+        let mut datas: std::collections::BTreeSet<NaiveDate> = std::collections::BTreeSet::new();
+        for l in linhas {
+            if let Some(d) = parse_data(&l?) {
+                datas.insert(d);
+            }
+        }
+        let hoje = Local::now().date_naive();
+        let mut dia = if datas.contains(&hoje) {
+            hoje
+        } else {
+            hoje - chrono::Duration::days(1)
+        };
+        let mut streak = 0i64;
+        while datas.contains(&dia) {
+            streak += 1;
+            dia -= chrono::Duration::days(1);
+        }
+        Ok(streak)
+    }
+
+    /// Inicia o plano hoje (`inicio = data de hoje`). Não apaga progresso.
+    pub fn iniciar_plano(&self, plano_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+            params![hoje_iso(), plano_id],
+        )?;
+        Ok(())
+    }
+
+    /// `reiniciar` (issue #59): limpa todo o progresso e reinicia em hoje.
+    pub fn reiniciar_plano(&self, plano_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM plano_progresso WHERE plano_id = ?1",
+            params![plano_id],
+        )?;
+        tx.execute(
+            "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+            params![hoje_iso(), plano_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cria um plano customizado (vazio, `total_dias = 0`, `embutido = false`).
+    /// Retorna o `id`. Itens são adicionados com [`Self::adicionar_plano_item`].
+    pub fn criar_plano(&self, nome: &str, descricao: Option<&str>) -> Result<i64> {
+        let nome = nome.trim();
+        if nome.is_empty() {
+            return Err(BibliaError::Outro(
+                "nome do plano não pode ser vazio".into(),
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO planos_leitura (slug, nome, descricao, embutido, total_dias, inicio) \
+             VALUES (NULL, ?1, ?2, 0, 0, ?3)",
+            params![nome, descricao, hoje_iso()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Adiciona um item (capítulo) a um dia. Valida plano e capítulo existente.
+    /// `total_dias` é recalculado. Item duplicado é ignorado.
+    pub fn adicionar_plano_item(
+        &self,
+        plano_id: i64,
+        dia: i32,
+        livro_id: i64,
+        capitulo: i32,
+    ) -> Result<()> {
+        if dia < 1 {
+            return Err(BibliaError::Outro("dia deve ser >= 1".into()));
+        }
+        if self.plano(plano_id)?.is_none() {
+            return Err(BibliaError::Outro(format!("plano {plano_id} não existe")));
+        }
+        let capitulo_ok: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM capitulos WHERE livro_id = ?1 AND numero = ?2)",
+            params![livro_id, capitulo],
+            |r| r.get(0),
+        )?;
+        if !capitulo_ok {
+            return Err(BibliaError::Outro(format!(
+                "capítulo não existe: livro {livro_id}, capítulo {capitulo}"
+            )));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO plano_itens (plano_id, dia, livro_id, capitulo) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![plano_id, dia, livro_id, capitulo],
+        )?;
+        tx.execute(
+            "UPDATE planos_leitura SET total_dias = \
+             (SELECT COALESCE(MAX(dia), 0) FROM plano_itens WHERE plano_id = ?1) WHERE id = ?1",
+            params![plano_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove um item; `total_dias` é recalculado. Remove progresso do item.
+    pub fn remover_plano_item(
+        &self,
+        plano_id: i64,
+        dia: i32,
+        livro_id: i64,
+        capitulo: i32,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM plano_itens WHERE plano_id = ?1 AND dia = ?2 AND livro_id = ?3 AND capitulo = ?4",
+            params![plano_id, dia, livro_id, capitulo],
+        )?;
+        tx.execute(
+            "DELETE FROM plano_progresso WHERE plano_id = ?1 AND dia = ?2 AND livro_id = ?3 AND capitulo = ?4",
+            params![plano_id, dia, livro_id, capitulo],
+        )?;
+        tx.execute(
+            "UPDATE planos_leitura SET total_dias = \
+             (SELECT COALESCE(MAX(dia), 0) FROM plano_itens WHERE plano_id = ?1) WHERE id = ?1",
+            params![plano_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove um plano customizado e seus itens/progresso.
+    /// Planos embutidos (`embutido = 1`) não podem ser removidos.
+    pub fn remover_plano(&self, plano_id: i64) -> Result<()> {
+        let embutido: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT embutido FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match embutido {
+            None => return Err(BibliaError::Outro(format!("plano {plano_id} não existe"))),
+            Some(true) => {
+                return Err(BibliaError::Outro(
+                    "planos embutidos não podem ser removidos".into(),
+                ))
+            }
+            Some(false) => {}
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        // `ON DELETE CASCADE` cobre itens/progresso; explícito por segurança.
+        tx.execute(
+            "DELETE FROM plano_progresso WHERE plano_id = ?1",
+            params![plano_id],
+        )?;
+        tx.execute(
+            "DELETE FROM plano_itens WHERE plano_id = ?1",
+            params![plano_id],
+        )?;
+        tx.execute(
+            "DELETE FROM planos_leitura WHERE id = ?1",
+            params![plano_id],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn anotacoes(&self) -> Result<Vec<Anotacao>> {
@@ -1175,6 +1704,8 @@ impl SqliteBibliaService {
                     "versiculo_numero": f.versiculo_numero,
                     "texto": f.texto,
                     "testamento": f.testamento.as_str(),
+                    "cor": f.cor,
+                    "tags": f.tags,
                 })
             })
             .collect();
@@ -1235,6 +1766,7 @@ impl SqliteBibliaService {
             "anotacoes": anotacoes,
             "historico": historico,
             "historico_versiculos": historico_versiculos,
+            "planos_leitura": self.exportar_planos()?,
             "configuracoes": {
                 "tema": tema_para_str(cfg.tema),
                 "tamanho_fonte": tamanho_para_str(cfg.tamanho_fonte),
@@ -1249,6 +1781,55 @@ impl SqliteBibliaService {
         let conteudo = serde_json::to_string_pretty(&documento)?;
         std::fs::write(caminho, conteudo)?;
         Ok(())
+    }
+
+    /// Planos de leitura + itens + progresso para exportação (#59).
+    fn exportar_planos(&self) -> Result<Vec<Value>> {
+        let planos = self.planos()?;
+        let mut out = Vec::with_capacity(planos.len());
+        for p in planos {
+            let itens: Vec<Value> = self
+                .plano_itens(p.id, None)?
+                .into_iter()
+                .map(|it| {
+                    json!({
+                        "dia": it.dia,
+                        "livro_id": it.livro_id,
+                        "capitulo": it.capitulo,
+                        "livro_nome": it.livro_nome,
+                        "abreviacao": it.abreviacao,
+                        "concluido": it.concluido,
+                    })
+                })
+                .collect();
+            let mut stmt = self.conn.prepare(
+                "SELECT dia, livro_id, capitulo, concluido_em FROM plano_progresso \
+                 WHERE plano_id = ?1 ORDER BY dia, livro_id, capitulo",
+            )?;
+            let progresso: Vec<Value> = stmt
+                .query_map(params![p.id], |r| {
+                    Ok(json!({
+                        "dia": r.get::<_, i32>(0)?,
+                        "livro_id": r.get::<_, i64>(1)?,
+                        "capitulo": r.get::<_, i32>(2)?,
+                        "concluido_em": r.get::<_, String>(3)?,
+                    }))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            out.push(json!({
+                "id": p.id,
+                "slug": p.slug,
+                "nome": p.nome,
+                "descricao": p.descricao,
+                "embutido": p.embutido,
+                "total_dias": p.total_dias,
+                "inicio": p.inicio,
+                "criado_em": p.criado_em,
+                "itens": itens,
+                "progresso": progresso,
+            }));
+        }
+        Ok(out)
     }
 
     /// Linhas legíveis de favoritos e anotações, com referências em pt-BR (#31).
@@ -1369,14 +1950,17 @@ impl SqliteBibliaService {
             BibliaError::Outro("arquivo de importação deve ser um objeto JSON".into())
         })?;
         let versao = versao_exportacao(objeto)?;
-        if versao != VERSAO_EXPORTACAO {
+        // Retrocompat (#58): versão 1 continua válida; versão atual = VERSAO_EXPORTACAO.
+        if versao == 0 || versao > VERSAO_EXPORTACAO {
             return Err(BibliaError::Outro(format!(
-                "versão de schema {versao} não suportada (esperada {VERSAO_EXPORTACAO})"
+                "versão de schema {versao} não suportada (esperada 1..={VERSAO_EXPORTACAO})"
             )));
         }
 
         let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM favorito_tags", [])?;
         tx.execute("DELETE FROM favoritos", [])?;
+        tx.execute("DELETE FROM tags", [])?;
         tx.execute("DELETE FROM anotacoes", [])?;
         tx.execute("DELETE FROM historico_leitura", [])?;
         tx.execute("DELETE FROM historico_versiculos", [])?;
@@ -1388,15 +1972,45 @@ impl SqliteBibliaService {
                 .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
             let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
             existe_versiculo(&tx, versiculo_id, &ctx)?;
+            let cor = obj
+                .get("cor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty());
             tx.execute(
-                "INSERT OR REPLACE INTO favoritos (id, versiculo_id, criado_em) \
-                 VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP))",
+                "INSERT OR REPLACE INTO favoritos (id, versiculo_id, criado_em, cor) \
+                 VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP), ?4)",
                 params![
                     obj.get("id").and_then(Value::as_i64),
                     versiculo_id,
                     obj.get("criado_em").and_then(Value::as_str),
+                    cor,
                 ],
             )?;
+            let favorito_id = tx.last_insert_rowid();
+            // Tags: aceita lista de strings; ausente em exports v1 => sem tags.
+            if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+                for tag in tags {
+                    let Some(tag) = tag.as_str() else { continue };
+                    let tag = tag.trim();
+                    if tag.is_empty() {
+                        continue;
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+                        params![tag],
+                    )?;
+                    let tag_id: i64 = tx.query_row(
+                        "SELECT id FROM tags WHERE nome = ?1 COLLATE NOCASE",
+                        params![tag],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO favorito_tags (favorito_id, tag_id) VALUES (?1, ?2)",
+                        params![favorito_id, tag_id],
+                    )?;
+                }
+            }
         }
 
         for (i, item) in lista(&documento, "anotacoes")?.iter().enumerate() {
@@ -1476,6 +2090,93 @@ impl SqliteBibliaService {
             )?;
         }
 
+        // Planos de leitura (#59): só substitui se a chave estiver presente
+        // (retrocompat: exports v1 não têm `planos_leitura`).
+        if documento
+            .get("planos_leitura")
+            .is_some_and(|v| !v.is_null())
+        {
+            tx.execute("DELETE FROM plano_progresso", [])?;
+            tx.execute("DELETE FROM plano_itens", [])?;
+            tx.execute("DELETE FROM planos_leitura", [])?;
+            for (i, item) in lista(&documento, "planos_leitura")?.iter().enumerate() {
+                let ctx = format!("planos_leitura[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let nome = campo_texto(obj, "nome", &ctx)?;
+                let total_dias = obj.get("total_dias").and_then(Value::as_i64).unwrap_or(0);
+                let embutido = obj
+                    .get("embutido")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                tx.execute(
+                    "INSERT OR REPLACE INTO planos_leitura \
+                     (id, slug, nome, descricao, embutido, total_dias, inicio, criado_em) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, CURRENT_TIMESTAMP))",
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        obj.get("slug").and_then(Value::as_str),
+                        nome,
+                        obj.get("descricao").and_then(Value::as_str),
+                        embutido,
+                        total_dias,
+                        obj.get("inicio").and_then(Value::as_str),
+                        obj.get("criado_em").and_then(Value::as_str),
+                    ],
+                )?;
+                let plano_id = tx.last_insert_rowid();
+
+                if let Some(itens) = obj.get("itens").and_then(Value::as_array) {
+                    let mut stmt = tx.prepare(
+                        "INSERT OR IGNORE INTO plano_itens (plano_id, dia, livro_id, capitulo) \
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for item in itens {
+                        let Some(o) = item.as_object() else { continue };
+                        let dia = o.get("dia").and_then(Value::as_i64).unwrap_or(0);
+                        let livro_id = o.get("livro_id").and_then(Value::as_i64).unwrap_or(0);
+                        let capitulo = o.get("capitulo").and_then(Value::as_i64).unwrap_or(0);
+                        if dia < 1 || livro_id < 1 || capitulo < 1 {
+                            continue;
+                        }
+                        let livro_ok: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                            params![livro_id],
+                            |r| r.get(0),
+                        )?;
+                        if !livro_ok {
+                            continue;
+                        }
+                        stmt.execute(params![plano_id, dia, livro_id, capitulo])?;
+                    }
+                }
+                if let Some(progresso) = obj.get("progresso").and_then(Value::as_array) {
+                    let mut stmt = tx.prepare(
+                        "INSERT OR IGNORE INTO plano_progresso \
+                         (plano_id, dia, livro_id, capitulo, concluido_em) \
+                         VALUES (?1, ?2, ?3, ?4, COALESCE(?5, CURRENT_TIMESTAMP))",
+                    )?;
+                    for p in progresso {
+                        let Some(o) = p.as_object() else { continue };
+                        let dia = o.get("dia").and_then(Value::as_i64).unwrap_or(0);
+                        let livro_id = o.get("livro_id").and_then(Value::as_i64).unwrap_or(0);
+                        let capitulo = o.get("capitulo").and_then(Value::as_i64).unwrap_or(0);
+                        if dia < 1 || livro_id < 1 || capitulo < 1 {
+                            continue;
+                        }
+                        stmt.execute(params![
+                            plano_id,
+                            dia,
+                            livro_id,
+                            capitulo,
+                            o.get("concluido_em").and_then(Value::as_str),
+                        ])?;
+                    }
+                }
+            }
+        }
+
         if let Some(config) = documento.get("configuracoes") {
             let config = config.as_object().ok_or_else(|| {
                 BibliaError::Outro("campo 'configuracoes' deve ser um objeto".into())
@@ -1501,6 +2202,8 @@ impl SqliteBibliaService {
 
         tx.commit()?;
         self.ultimo_registrado.set(None);
+        // Re-semeia planos embutidos se a importação os limpou (#59).
+        semear_planos_embutidos(&self.conn)?;
         checkpoint_wal(&self.conn)?;
         Ok(())
     }
@@ -1941,7 +2644,7 @@ mod testes {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_version, 1);
+        assert_eq!(user_version, VERSAO_SCHEMA);
     }
 
     /// #57: migração `referencias_cruzadas` + seed offline + API + navegação.
@@ -2506,8 +3209,8 @@ mod testes {
         origem.exportar(&caminho).unwrap();
         let conteudo = std::fs::read_to_string(&caminho).unwrap();
         let json: Value = serde_json::from_str(&conteudo).unwrap();
-        assert_eq!(json["schema_versao"], 1);
-        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["schema_versao"], VERSAO_EXPORTACAO);
+        assert_eq!(json["schema_version"], VERSAO_EXPORTACAO);
         assert_eq!(json["favoritos"].as_array().unwrap().len(), 2);
         assert_eq!(json["anotacoes"].as_array().unwrap().len(), 1);
         assert_eq!(json["historico"].as_array().unwrap().len(), 2);
@@ -2544,7 +3247,7 @@ mod testes {
         let s = servico();
         let caminho = caminho_temp("invalido.json");
 
-        std::fs::write(&caminho, r#"{"schema_versao": 2, "favoritos": []}"#).unwrap();
+        std::fs::write(&caminho, r#"{"schema_versao": 3, "favoritos": []}"#).unwrap();
         let erro = s.importar(&caminho).unwrap_err().to_string();
         assert!(erro.contains("versão"), "{erro}");
 
@@ -2796,6 +3499,532 @@ mod testes {
         assert!(bytes.ends_with(b"%%EOF\n"));
         let conteudo = String::from_utf8_lossy(&bytes);
         assert!(conteudo.contains("No princ"), "texto do capítulo ausente");
+        remover_temp(&caminho);
+    }
+
+    // ===================== Issue #58: favoritos cor/tags =====================
+
+    #[test]
+    fn toggle_favorito_compat_sem_cor() {
+        let s = servico();
+        assert!(s.toggle_favorito(1).unwrap());
+        assert!(s.is_favorito(1).unwrap());
+        // Favorito binário: sem cor, sem tags.
+        assert_eq!(s.cor_favorito(1).unwrap(), None);
+        let f = &s.favoritos().unwrap()[0];
+        assert_eq!(f.cor, None);
+        assert!(f.tags.is_empty());
+        // Remoção intacta.
+        assert!(!s.toggle_favorito(1).unwrap());
+        assert!(s.favoritos().unwrap().is_empty());
+    }
+
+    #[test]
+    fn definir_e_limpar_cor_favorito() {
+        let s = servico();
+        s.toggle_favorito(1).unwrap();
+        s.definir_cor_favorito(1, Some("amarelo")).unwrap();
+        assert_eq!(s.cor_favorito(1).unwrap().as_deref(), Some("amarelo"));
+        // Espaços aparados; vazio => sem cor.
+        s.definir_cor_favorito(1, Some("  verde ")).unwrap();
+        assert_eq!(s.cor_favorito(1).unwrap().as_deref(), Some("verde"));
+        s.definir_cor_favorito(1, Some("   ")).unwrap();
+        assert_eq!(s.cor_favorito(1).unwrap(), None);
+        s.definir_cor_favorito(1, Some("azul")).unwrap();
+        s.definir_cor_favorito(1, None).unwrap();
+        assert_eq!(s.cor_favorito(1).unwrap(), None);
+        // Não favoritado => None, sem erro.
+        assert_eq!(s.cor_favorito(999).unwrap(), None);
+    }
+
+    #[test]
+    fn filtrar_e_ordenar_por_cor() {
+        let s = servico();
+        s.toggle_favorito(1).unwrap(); // sem cor
+        s.toggle_favorito(500).unwrap();
+        s.toggle_favorito(501).unwrap();
+        s.definir_cor_favorito(500, Some("amarelo")).unwrap();
+        s.definir_cor_favorito(501, Some("verde")).unwrap();
+
+        // Filtro por cor exata.
+        assert_eq!(s.favoritos_por_cor(Some("amarelo")).unwrap().len(), 1);
+        assert_eq!(s.favoritos_por_cor(Some("verde")).unwrap().len(), 1);
+        // Filtro sem cor (favorito binário).
+        assert_eq!(s.favoritos_por_cor(None).unwrap().len(), 1);
+        assert_eq!(
+            s.favoritos_filtrados(CorFiltro::SemCor, None, OrdenarFavoritos::Recente)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Sem filtro.
+        assert_eq!(s.favoritos().unwrap().len(), 3);
+
+        // Ordenação por cor: coloridos primeiro (alfabético), sem cor por último.
+        let ord = s
+            .favoritos_filtrados(CorFiltro::Qualquer, None, OrdenarFavoritos::Cor)
+            .unwrap();
+        assert_eq!(ord.len(), 3);
+        assert_eq!(ord[0].cor.as_deref(), Some("amarelo"));
+        assert_eq!(ord[1].cor.as_deref(), Some("verde"));
+        assert_eq!(ord[2].cor, None);
+    }
+
+    #[test]
+    fn tags_favorito_add_filter_remove() {
+        let s = servico();
+        s.toggle_favorito(1).unwrap();
+        s.toggle_favorito(500).unwrap();
+
+        // Tag em versículo não favoritado => erro.
+        assert!(s.adicionar_tag_favorito(999, "estudo").is_err());
+        // Tag vazia ignorada.
+        s.adicionar_tag_favorito(1, "   ").unwrap();
+        assert!(s.tags().unwrap().is_empty());
+
+        s.adicionar_tag_favorito(1, "estudo").unwrap();
+        s.adicionar_tag_favorito(1, "oração").unwrap();
+        s.adicionar_tag_favorito(1, "estudo").unwrap(); // duplicada ignorada
+        s.adicionar_tag_favorito(500, "estudo").unwrap();
+
+        // tags_favorito ordenada.
+        assert_eq!(s.tags_favorito(1).unwrap(), vec!["estudo", "oração"]);
+        // tags_favorito de não favoritado => vazio.
+        assert!(s.tags_favorito(999).unwrap().is_empty());
+        // catálogo global.
+        assert_eq!(s.tags().unwrap(), vec!["estudo", "oração"]);
+
+        // favorito carrega tags.
+        let f1 = s
+            .favoritos()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.versiculo_id == 1)
+            .unwrap();
+        assert_eq!(f1.tags, vec!["estudo", "oração"]);
+
+        // filtrar por tag (case-insensitive).
+        assert_eq!(s.favoritos_por_tag("ESTUDO").unwrap().len(), 2);
+        assert_eq!(s.favoritos_por_tag("oração").unwrap().len(), 1);
+        // filtrar por cor + tag combinados.
+        s.definir_cor_favorito(1, Some("azul")).unwrap();
+        let combo = s
+            .favoritos_filtrados(
+                CorFiltro::Cor("azul".into()),
+                Some("estudo"),
+                OrdenarFavoritos::Recente,
+            )
+            .unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].versiculo_id, 1);
+
+        // ordenação por tag.
+        let ord = s
+            .favoritos_filtrados(CorFiltro::Qualquer, None, OrdenarFavoritos::Tag)
+            .unwrap();
+        assert!(ord[0].tags.contains(&"estudo".to_string()));
+
+        // remover tag; catálogo preserva a tag.
+        s.remover_tag_favorito(1, "estudo").unwrap();
+        assert_eq!(s.tags_favorito(1).unwrap(), vec!["oração"]);
+        assert!(s.tags().unwrap().contains(&"estudo".to_string()));
+    }
+
+    #[test]
+    fn migracao_v1_para_v2_testada() {
+        let caminho = caminho_temp("migracao-v1.db");
+        remover_temp(&caminho);
+        {
+            let conn = rusqlite::Connection::open(&caminho).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE livros (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, abreviacao TEXT NOT NULL, \
+                 testamento TEXT NOT NULL, ordem INTEGER NOT NULL, capitulos_total INTEGER NOT NULL);
+                 CREATE TABLE capitulos (id INTEGER PRIMARY KEY, livro_id INTEGER NOT NULL, numero INTEGER NOT NULL, \
+                 versiculos_total INTEGER NOT NULL, UNIQUE(livro_id, numero));
+                 CREATE TABLE versiculos (id INTEGER PRIMARY KEY, livro_id INTEGER NOT NULL, capitulo INTEGER NOT NULL, \
+                 numero INTEGER NOT NULL, texto TEXT NOT NULL, UNIQUE(livro_id, capitulo, numero));
+                 CREATE TABLE favoritos (id INTEGER PRIMARY KEY, versiculo_id INTEGER NOT NULL UNIQUE, \
+                 criado_em DATETIME DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE anotacoes (id INTEGER PRIMARY KEY, versiculo_id INTEGER NOT NULL, titulo TEXT NOT NULL, \
+                 conteudo TEXT NOT NULL, criado_em DATETIME DEFAULT CURRENT_TIMESTAMP, atualizado_em DATETIME DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE historico_leitura (id INTEGER PRIMARY KEY, livro_id INTEGER NOT NULL, capitulo INTEGER NOT NULL, \
+                 acessado_em DATETIME DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE historico_versiculos (id INTEGER PRIMARY KEY AUTOINCREMENT, versiculo_id INTEGER NOT NULL, \
+                 acessado_em DATETIME DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE configuracoes (chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+                 INSERT INTO livros (id, nome, abreviacao, testamento, ordem, capitulos_total) \
+                 VALUES (1, 'Gênesis', 'Gn', 'Antigo', 1, 1);
+                 INSERT INTO capitulos (id, livro_id, numero, versiculos_total) VALUES (1, 1, 1, 1);
+                 INSERT INTO versiculos (id, livro_id, capitulo, numero, texto) VALUES (1, 1, 1, 1, 'No princípio');
+                 INSERT INTO favoritos (versiculo_id) VALUES (1);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let s = SqliteBibliaService::open_path(&caminho).unwrap();
+        // Dado v1 preservado; coluna cor adicionada com NULL.
+        assert_eq!(s.favoritos().unwrap().len(), 1);
+        assert_eq!(s.favoritos().unwrap()[0].cor, None);
+        assert!(s.tags_favorito(1).unwrap().is_empty());
+        // user_version bump.
+        let v: i32 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, VERSAO_SCHEMA);
+        // Novas tabelas criadas.
+        for t in [
+            "tags",
+            "favorito_tags",
+            "planos_leitura",
+            "plano_itens",
+            "plano_progresso",
+        ] {
+            let n: i64 = s
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    params![t],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "tabela {t} deveria existir");
+        }
+        // Operações novas funcionam e dado v1 intacto.
+        s.definir_cor_favorito(1, Some("amarelo")).unwrap();
+        s.adicionar_tag_favorito(1, "x").unwrap();
+        assert_eq!(s.cor_favorito(1).unwrap().as_deref(), Some("amarelo"));
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn exportar_importar_cor_tags_round_trip_v2() {
+        let origem = servico();
+        origem.toggle_favorito(1).unwrap();
+        origem.toggle_favorito(500).unwrap();
+        origem.definir_cor_favorito(1, Some("amarelo")).unwrap();
+        origem.adicionar_tag_favorito(1, "estudo").unwrap();
+        origem.adicionar_tag_favorito(1, "oração").unwrap();
+
+        let caminho = caminho_temp("fav-v2.json");
+        origem.exportar(&caminho).unwrap();
+        let json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&caminho).unwrap()).unwrap();
+        assert_eq!(json["schema_versao"], VERSAO_EXPORTACAO);
+        let favs = json["favoritos"].as_array().unwrap();
+        let f1 = favs.iter().find(|f| f["versiculo_id"] == 1).unwrap();
+        assert_eq!(f1["cor"], "amarelo");
+        assert_eq!(f1["tags"].as_array().unwrap().len(), 2);
+        // Favorito binário exporta cor null.
+        let f500 = favs.iter().find(|f| f["versiculo_id"] == 500).unwrap();
+        assert!(f500["cor"].is_null());
+
+        let destino = servico();
+        destino.importar(&caminho).unwrap();
+        let imp = destino
+            .favoritos()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.versiculo_id == 1)
+            .unwrap();
+        assert_eq!(imp.cor.as_deref(), Some("amarelo"));
+        assert_eq!(imp.tags, vec!["estudo", "oração"]);
+        assert_eq!(destino.favoritos_por_tag("estudo").unwrap().len(), 1);
+        remover_temp(&caminho);
+    }
+
+    #[test]
+    fn importar_retrocompat_v1_sem_cor_tags() {
+        let s = servico();
+        let caminho = caminho_temp("fav-v1.json");
+        // Export v1: schema_versao=1, favoritos sem cor/tags.
+        std::fs::write(
+            &caminho,
+            r#"{"schema_versao": 1, "favoritos": [{"id": 1, "versiculo_id": 1}],
+                "anotacoes": [], "historico": [], "historico_versiculos": []}"#,
+        )
+        .unwrap();
+        s.importar(&caminho).unwrap();
+        let f = &s.favoritos().unwrap()[0];
+        assert_eq!(f.cor, None);
+        assert!(f.tags.is_empty());
+        remover_temp(&caminho);
+    }
+
+    // ===================== Issue #59: planos de leitura =====================
+
+    #[test]
+    fn planos_embutidos_offline() {
+        let s = servico();
+        let planos = s.planos().unwrap();
+        let slugs: Vec<&str> = planos.iter().filter_map(|p| p.slug.as_deref()).collect();
+        for slug in ["biblia-1-ano", "nt-90-dias", "salmos-proverbios", "at-nt"] {
+            assert!(slugs.contains(&slug), "plano embutido ausente: {slug}");
+        }
+        assert!(planos.iter().all(|p| p.embutido || p.slug.is_none()));
+        // Ao menos os 4 embutidos.
+        assert!(planos.iter().filter(|p| p.embutido).count() >= 4);
+    }
+
+    #[test]
+    fn plano_biblia_1_ano_estrutura() {
+        let s = servico();
+        let p = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
+        assert_eq!(p.total_dias, 365);
+        let itens = s.plano_itens(p.id, None).unwrap();
+        assert_eq!(itens.len(), 1189, "todos os capítulos");
+        // Cada dia 1..=365 tem pelo menos um item.
+        let dias: std::collections::BTreeSet<i32> = itens.iter().map(|i| i.dia).collect();
+        assert_eq!(dias.len(), 365);
+        assert!(!itens.iter().any(|i| i.concluido));
+    }
+
+    #[test]
+    fn plano_nt_90_dias_estrutura() {
+        let s = servico();
+        let p = s.plano_por_slug("nt-90-dias").unwrap().unwrap();
+        assert_eq!(p.total_dias, 90);
+        assert_eq!(s.plano_itens(p.id, None).unwrap().len(), 260);
+    }
+
+    #[test]
+    fn plano_salmos_proverbios_estrutura() {
+        let s = servico();
+        let p = s.plano_por_slug("salmos-proverbios").unwrap().unwrap();
+        assert_eq!(p.total_dias, 30);
+        assert_eq!(s.plano_itens(p.id, None).unwrap().len(), 181);
+    }
+
+    #[test]
+    fn plano_at_nt_paralelo() {
+        let s = servico();
+        let p = s.plano_por_slug("at-nt").unwrap().unwrap();
+        assert_eq!(p.total_dias, 365);
+        // AT (929) + NT (260) = 1189, distribuídos em paralelo.
+        assert_eq!(s.plano_itens(p.id, None).unwrap().len(), 1189);
+    }
+
+    #[test]
+    fn plano_hoje_e_marcar_concluido() {
+        let s = servico();
+        let p = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
+        let hoje = s.plano_hoje(p.id).unwrap().unwrap();
+        assert_eq!(hoje.dia, 1); // inicio NULL => dia 1
+        assert!(!hoje.itens.is_empty());
+        assert!(hoje.itens.iter().all(|i| !i.concluido));
+
+        // Marcar o primeiro item do dia 1.
+        let item = hoje.itens[0].clone();
+        s.marcar_concluido(p.id, item.dia, item.livro_id, item.capitulo, true)
+            .unwrap();
+        let hoje2 = s.plano_hoje(p.id).unwrap().unwrap();
+        let marcado = hoje2
+            .itens
+            .iter()
+            .find(|i| i.livro_id == item.livro_id && i.capitulo == item.capitulo)
+            .unwrap();
+        assert!(marcado.concluido);
+
+        // Desmarcar.
+        s.marcar_concluido(p.id, item.dia, item.livro_id, item.capitulo, false)
+            .unwrap();
+        assert!(s
+            .plano_hoje(p.id)
+            .unwrap()
+            .unwrap()
+            .itens
+            .iter()
+            .all(|i| !i.concluido));
+
+        // Item inexistente => erro.
+        assert!(s
+            .marcar_concluido(p.id, 9999, item.livro_id, item.capitulo, true)
+            .is_err());
+        // Plano inexistente => plano_hoje None.
+        assert!(s.plano_hoje(999999).unwrap().is_none());
+    }
+
+    #[test]
+    fn progresso_calcula_percentual_e_dias() {
+        let s = servico();
+        let id = s.criar_plano("Meu plano", Some("teste")).unwrap();
+        // livro 1 (Gênesis) caps 1,2 no dia 1; cap 3 no dia 2.
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 2).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 3).unwrap();
+        let p = s.plano(id).unwrap().unwrap();
+        assert!(!p.embutido);
+        assert_eq!(p.total_dias, 2);
+
+        let prog0 = s.progresso(id).unwrap();
+        assert_eq!(prog0.total_itens, 3);
+        assert_eq!(prog0.itens_concluidos, 0);
+        assert_eq!(prog0.restante, 3);
+        assert_eq!(prog0.percentual, 0.0);
+        assert_eq!(prog0.dias_concluidos, 0);
+
+        s.marcar_concluido(id, 1, 1, 1, true).unwrap();
+        s.marcar_concluido(id, 1, 1, 2, true).unwrap();
+        let prog1 = s.progresso(id).unwrap();
+        assert_eq!(prog1.itens_concluidos, 2);
+        assert_eq!(prog1.restante, 1);
+        assert!((prog1.percentual - 200.0 / 3.0).abs() < 1e-9);
+        assert_eq!(prog1.dias_concluidos, 1); // dia 1 completo
+
+        s.marcar_concluido(id, 2, 1, 3, true).unwrap();
+        let prog2 = s.progresso(id).unwrap();
+        assert_eq!(prog2.percentual, 100.0);
+        assert_eq!(prog2.dias_concluidos, 2);
+        assert_eq!(prog2.restante, 0);
+    }
+
+    #[test]
+    fn streak_dias_consecutivos() {
+        let s = servico();
+        let id = s.criar_plano("S", None).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 2).unwrap();
+        s.adicionar_plano_item(id, 3, 1, 3).unwrap();
+        s.marcar_concluido(id, 1, 1, 1, true).unwrap();
+        s.marcar_concluido(id, 2, 1, 2, true).unwrap();
+        s.marcar_concluido(id, 3, 1, 3, true).unwrap();
+        assert_eq!(s.progresso(id).unwrap().streak, 1, "todos hoje => streak 1");
+
+        // Inserir conclusões em dias consecutivos (ontem, anteontem).
+        let hoje = chrono::Local::now().date_naive();
+        let ontem = (hoje - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let anteontem = (hoje - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE plano_progresso SET concluido_em = ?1 WHERE plano_id = ?2 AND dia = 2",
+                params![format!("{ontem} 10:00:00"), id],
+            )
+            .unwrap();
+        s.conn
+            .execute(
+                "UPDATE plano_progresso SET concluido_em = ?1 WHERE plano_id = ?2 AND dia = 1",
+                params![format!("{anteontem} 10:00:00"), id],
+            )
+            .unwrap();
+        // hoje (dia3) + ontem (dia2) + anteontem (dia1) => streak 3.
+        assert_eq!(s.progresso(id).unwrap().streak, 3);
+    }
+
+    #[test]
+    fn reiniciar_plano_limpa_progresso() {
+        let s = servico();
+        let id = s.criar_plano("R", None).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.marcar_concluido(id, 1, 1, 1, true).unwrap();
+        assert_eq!(s.progresso(id).unwrap().itens_concluidos, 1);
+        s.reiniciar_plano(id).unwrap();
+        let prog = s.progresso(id).unwrap();
+        assert_eq!(prog.itens_concluidos, 0);
+        assert_eq!(prog.dia_atual, 1);
+        assert!(s.plano(id).unwrap().unwrap().inicio.is_some());
+    }
+
+    #[test]
+    fn dia_atual_calendario_desde_inicio() {
+        let s = servico();
+        let id = s.criar_plano("D", None).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 2).unwrap();
+        s.adicionar_plano_item(id, 3, 1, 3).unwrap();
+        // inicio = ontem => hoje é dia 2.
+        let ontem = (chrono::Local::now().date_naive() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![ontem, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 2);
+        // dia_atual limitado a total_dias.
+        let antigo = "2000-01-01".to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![antigo, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 3);
+    }
+
+    #[test]
+    fn plano_custom_adicionar_remover_itens() {
+        let s = servico();
+        assert!(s.criar_plano("   ", None).is_err());
+        let id = s.criar_plano("Custom", Some("d")).unwrap();
+        // capítulo inexistente => erro.
+        assert!(s.adicionar_plano_item(id, 1, 1, 9999).is_err());
+        assert!(s.adicionar_plano_item(99999, 1, 1, 1).is_err());
+        assert!(s.adicionar_plano_item(id, 0, 1, 1).is_err());
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 2).unwrap();
+        assert_eq!(s.plano(id).unwrap().unwrap().total_dias, 2);
+        // duplicado ignorado.
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        assert_eq!(s.plano_itens(id, None).unwrap().len(), 2);
+        s.remover_plano_item(id, 2, 1, 2).unwrap();
+        assert_eq!(s.plano(id).unwrap().unwrap().total_dias, 1);
+        s.remover_plano(id).unwrap();
+        assert!(s.plano(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn planos_embutidos_nao_removiveis() {
+        let s = servico();
+        let p = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
+        assert!(s.remover_plano(p.id).is_err());
+        assert!(s.remover_plano(999999).is_err());
+        assert!(s.plano_por_slug("biblia-1-ano").unwrap().is_some());
+    }
+
+    #[test]
+    fn exportar_importar_planos_round_trip() {
+        let origem = servico();
+        let id = origem.criar_plano("Custom", Some("x")).unwrap();
+        origem.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        origem.adicionar_plano_item(id, 1, 1, 2).unwrap();
+        origem.marcar_concluido(id, 1, 1, 1, true).unwrap();
+
+        let caminho = caminho_temp("planos.json");
+        origem.exportar(&caminho).unwrap();
+        let json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&caminho).unwrap()).unwrap();
+        let planos = json["planos_leitura"].as_array().unwrap();
+        assert!(planos.iter().any(|p| p["slug"] == "biblia-1-ano"));
+        let custom = planos.iter().find(|p| p["nome"] == "Custom").unwrap();
+        assert_eq!(custom["itens"].as_array().unwrap().len(), 2);
+        assert_eq!(custom["progresso"].as_array().unwrap().len(), 1);
+
+        let destino = servico();
+        destino.importar(&caminho).unwrap();
+        let nomes: Vec<String> = destino
+            .planos()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.nome)
+            .collect();
+        assert!(nomes.contains(&"Custom".to_string()));
+        // progresso restaurado.
+        let custom_d = destino
+            .planos()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.nome == "Custom")
+            .unwrap();
+        assert_eq!(destino.progresso(custom_d.id).unwrap().itens_concluidos, 1);
+        // embutidos restaurados.
+        assert!(destino.plano_por_slug("biblia-1-ano").unwrap().is_some());
         remover_temp(&caminho);
     }
 }

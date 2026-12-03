@@ -4,6 +4,31 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### #58 / #59 — Fase 1 (schema + API + testes); Fase 2 documentada
+
+Ver `docs/proposta-58-59.md`. Branch `agent/issue-58`. **`referencias_cruzadas` intocada.**
+
+- **Schema `PRAGMA user_version` 1 → 2** (`VERSAO_SCHEMA`): migração
+  `migrar_v1_para_v2` idempotente e testada.
+  - #58: `favoritos.cor` (`TEXT`, `NULL` = favorito binário); `tags`;
+    `favorito_tags`. `toggle_favorito` inalterado.
+  - #59: `planos_leitura`, `plano_itens(plano_id,dia,livro_id,capitulo)`,
+    `plano_progresso`.
+- **#58 API**: `definir_cor_favorito`, `cor_favorito`, `favoritos_por_cor`,
+  `tags`, `tags_favorito`, `adicionar_tag_favorito`, `remover_tag_favorito`,
+  `favoritos_por_tag`, `favoritos_filtrados(CorFiltro, tag, OrdenarFavoritos)`;
+  `Favorito` ganha `cor` + `tags`. Filtrar/ordenar por cor/tag.
+- **#59 API**: `plano_hoje`, `marcar_concluido`, `progresso`, `planos`,
+  `plano`, `plano_por_slug`, `plano_itens`, `plano_dia`, `iniciar_plano`,
+  `reiniciar_plano`, `criar_plano`, `adicionar_plano_item`, `remover_plano_item`,
+  `remover_plano`; `streak`, `%`, dias concluídos. Planos embutidos offline:
+  `biblia-1-ano`, `nt-90-dias`, `salmos-proverbios`, `at-nt` + custom.
+- **`VERSAO_EXPORTACAO` 1 → 2**: export inclui `cor`/`tags` (#58) e
+  `planos_leitura` + `progresso` (#59); import retrocompatível com v1;
+  `.ics` e Fase 2 (UI etc.) documentados, não implementados.
+
 ## [1.4.0] — 2026-12-01 (em integração, próxima release)
 
 > Escopo do contrato `docs/final-seven-contract.md` (issues #28, #29, #30,
