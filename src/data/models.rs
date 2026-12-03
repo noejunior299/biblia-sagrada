@@ -8,7 +8,13 @@ use std::fmt;
 /// Versão do formato JSON usado por `exportar()`/`importar()`.
 ///
 /// Exports antigos não traziam chave de versão e são lidos como versão 1.
-pub const VERSAO_EXPORTACAO: u32 = 1;
+pub const VERSAO_EXPORTACAO: u32 = 2;
+
+/// Versão atual do schema SQLite (`PRAGMA user_version`).
+///
+/// Versão 1: schema original. Versão 2 (issues #58/#59): `favoritos.cor`,
+/// `tags`, `favorito_tags`, `planos_leitura`, `plano_itens`, `plano_progresso`.
+pub const VERSAO_SCHEMA: i32 = 2;
 
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +68,100 @@ pub struct Favorito {
     pub versiculo_numero: i32,
     pub texto: String,
     pub testamento: Testamento,
+    /// Cor do marcador (issue #58). `None` = favorito binário sem cor.
+    pub cor: Option<String>,
+    /// Etiquetas/tags associadas ao favorito (ordem alfabética).
+    pub tags: Vec<String>,
+}
+
+/// Filtro por cor de favorito (issue #58).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CorFiltro {
+    /// Não filtra por cor.
+    #[default]
+    Qualquer,
+    /// Só favoritos binários, sem cor.
+    SemCor,
+    /// Só favoritos com esta cor exata.
+    Cor(String),
+}
+
+/// Ordenação de favoritos (issue #58: ordenar por cor/tag).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OrdenarFavoritos {
+    /// Mais recentes primeiro (comportamento atual).
+    #[default]
+    Recente,
+    /// Mais antigos primeiro.
+    Antigo,
+    /// Por cor (sem cor por último), depois referência.
+    Cor,
+    /// Por primeira tag (sem tag por último), depois referência.
+    Tag,
+    /// Ordem canônica da Bíblia (livro, capítulo, versículo).
+    Referencia,
+}
+
+/// Plano de leitura (issue #59).
+#[derive(Debug, Clone)]
+pub struct PlanoLeitura {
+    pub id: i64,
+    /// Identificador estável para planos embutidos (`biblia-1-ano`, ...).
+    pub slug: Option<String>,
+    pub nome: String,
+    pub descricao: Option<String>,
+    /// `true` para planos embutidos offline; `false` para planos customizados.
+    pub embutido: bool,
+    /// Total de dias do plano (maior `dia` em `plano_itens`).
+    pub total_dias: i32,
+    /// Data de início `YYYY-MM-DD`; `None` = ainda não iniciado (dia 1 hoje).
+    pub inicio: Option<String>,
+    pub criado_em: String,
+}
+
+/// Um item (capítulo) de um dia de um plano de leitura.
+#[derive(Debug, Clone)]
+pub struct PlanoItem {
+    pub plano_id: i64,
+    /// Dia do plano, 1-based.
+    pub dia: i32,
+    pub livro_id: i64,
+    pub capitulo: i32,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    /// `true` quando há registro em `plano_progresso`.
+    pub concluido: bool,
+}
+
+/// Leitura de um dia do plano (`plano_hoje`).
+#[derive(Debug, Clone)]
+pub struct PlanoDia {
+    pub plano_id: i64,
+    /// Dia atual, 1-based (calendário desde `inicio`, limitado a `total_dias`).
+    pub dia: i32,
+    pub total_dias: i32,
+    pub itens: Vec<PlanoItem>,
+}
+
+/// Progresso de um plano de leitura (issue #59).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Progresso {
+    pub plano_id: i64,
+    pub dia_atual: i32,
+    pub total_dias: i32,
+    /// Total de itens (capítulos) no plano.
+    pub total_itens: i64,
+    /// Itens com registro de conclusão.
+    pub itens_concluidos: i64,
+    /// Itens restantes (`total_itens - itens_concluidos`).
+    pub restante: i64,
+    /// Percentual de conclusão `0.0..=100.0`.
+    pub percentual: f64,
+    /// Dias cujos itens estão todos concluídos.
+    pub dias_concluidos: i64,
+    /// Sequência de dias consecutivos (calendário) com conclusões,
+    /// terminando hoje ou ontem.
+    pub streak: i64,
 }
 
 #[derive(Debug, Clone)]
