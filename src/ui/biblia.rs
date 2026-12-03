@@ -23,8 +23,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let nome = app
         .livros
         .get(app.livro_idx)
-        .map(|l| l.nome.as_str())
-        .unwrap_or("Bíblia");
+        .map(|l| l.nome.clone())
+        .unwrap_or_else(|| "Bíblia".to_string());
     let total = app
         .livros
         .get(app.livro_idx)
@@ -51,7 +51,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
         ui.add_space(6.0);
         if ui
-            .button(egui::RichText::new(nome).strong().color(p.ink))
+            .button(egui::RichText::new(nome.clone()).strong().color(p.ink))
             .clicked()
         {
             abrir_seletor = true;
@@ -110,7 +110,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.add_space(24.0);
 
                 // Leitura sem mutar `app` dentro do laço; ações adiadas.
-                for v in &app.versiculos {
+                for v in app.versiculos.clone() {
                     let favorito = app.favoritos_ids.contains(&v.id);
                     let selecionado = versiculo_sel == Some(v.numero);
                     ui.horizontal(|ui| {
