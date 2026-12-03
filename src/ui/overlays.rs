@@ -93,7 +93,15 @@ fn status(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 ..Default::default()
             })
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(mensagem).size(13.0).color(p.ink));
+                let resp = ui.label(egui::RichText::new(&mensagem).size(13.0).color(p.ink));
+                // WCAG 4.1.2/4.1.3: rótulo acessível + live region (`announce`).
+                crate::a11y::widget_info(&resp, egui::WidgetType::Label, mensagem.clone(), true);
+                resp.ctx.accesskit_node_builder(resp.id, |node| {
+                    node.set_role(egui::accesskit::Role::Status);
+                    node.set_live(egui::accesskit::Live::Polite);
+                });
+                // anúncio para tecnologia assistiva (não só status visual).
+                crate::a11y::announce(ctx, &mensagem);
             });
     }
 }
@@ -675,6 +683,11 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 ("Ctrl + = / Ctrl + -", "Aumentar ou reduzir o texto"),
                 ("Ctrl + 0", "Restaurar o tamanho do texto"),
                 ("Ctrl + Shift + T", "Alternar tema"),
+                ("Tab / Shift + Tab", "Navegar entre controles e versículos"),
+                (
+                    "Enter / Espaço",
+                    "Acionar controle focado / selecionar versículo",
+                ),
                 ("Setas esquerda/direita", "Capítulo anterior ou seguinte"),
                 ("Setas acima/abaixo", "Versículo anterior ou seguinte"),
                 ("F / N", "Favoritar ou anotar o versículo"),

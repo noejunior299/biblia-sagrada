@@ -136,7 +136,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             ui.add_space(32.0);
                         }
                         ui.vertical(|ui| {
-                            ui.label(
+                            // #61 WCAG 2.1.1/4.1.2: versículo **focável**,
+                            // operável por teclado, com rótulo acessível e
+                            // `widget_info`. Enter/Espaço seleciona.
+                            let numero = v.numero;
+                            let resp = ui.selectable_label(
+                                selecionado,
                                 egui::RichText::new(&v.texto)
                                     .font(egui::FontId::new(
                                         tamanho,
@@ -144,6 +149,20 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     ))
                                     .color(p.ink),
                             );
+                            let referencia = format!("Versículo {numero}: {}", v.texto);
+                            crate::a11y::selecionavel(&resp, referencia, selecionado);
+                            if selecionado {
+                                resp.scroll_to_me(Some(egui::Align::Center)); // #54
+                            }
+                            if resp.clicked()
+                                || resp.has_focus()
+                                    && resp.ctx.input(|i| {
+                                        i.key_pressed(egui::Key::Enter)
+                                            || i.key_pressed(egui::Key::Space)
+                                    })
+                            {
+                                app.versiculo_sel = Some(numero);
+                            }
                             ui.add_space(4.0);
 
                             // No modo foco as ações se recolhem junto com a

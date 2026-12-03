@@ -14,26 +14,83 @@ use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use raw_window_handle::HasWindowHandle;
 #[cfg(windows)]
 use raw_window_handle::RawWindowHandle;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// Limite máximo da fila de eventos de menu (issue #64).
+///
+/// Sem limite, uma janela suspensa ou uma enxurrada de eventos faria a fila
+/// crescer indefinidamente (memória). Quando cheia, `try_push` descarta o
+/// evento novo **com log** — nunca silenciosamente — e a aplicação continua
+/// drenando no `update`.
+pub const MAX_FILA_MENU: usize = 1024;
 
 fn eventos() -> &'static Mutex<Vec<MenuEvent>> {
     static EVENTOS: OnceLock<Mutex<Vec<MenuEvent>>> = OnceLock::new();
     EVENTOS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Insere respeitando o limite máximo (`try_push`, issue #64).
+///
+/// Devolve `true` se inserido; `false` se a fila estava cheia (evento
+/// descartado com log). Nunca cresce além de [`MAX_FILA_MENU`].
+pub fn try_push(fila: &mut Vec<MenuEvent>, event: MenuEvent) -> bool {
+    if fila.len() >= MAX_FILA_MENU {
+        eprintln!(
+            "muda: fila de eventos cheia ({}), descartando evento {:?}",
+            fila.len(),
+            event.id()
+        );
+        return false;
+    }
+    fila.push(event);
+    true
+}
+
+/// Adquire a trava tratando *poisoning* (issue #64).
+///
+/// Se uma thread entrou em pânico segurando o `Mutex`, o estado protegido
+/// pode estar inconsistente, mas a fila `Vec` continua legível. Em vez de
+/// descartar silenciosamente (comportamento anterior com `if let Ok` /
+/// `unwrap_or_default`), registramos o poisoning, recuperamos o conteúdo
+/// interno (`PoisonError::into_inner`) e limpamos a marca
+/// (`Mutex::clear_poison`). Eventos **não** são perdidos por poisoning.
+fn travar_fila() -> MutexGuard<'static, Vec<MenuEvent>> {
+    let mutex = eventos();
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            eprintln!(
+                "muda: mutex da fila de eventos envenenado (poisoning); recuperando conteudo e limpando marca"
+            );
+            let guard = poisoned.into_inner();
+            mutex.clear_poison();
+            guard
+        }
+    }
+}
+
 pub fn install_event_handler() {
     muda::MenuEvent::set_event_handler(Some(Arc::new(|event| {
-        if let Ok(mut fila) = eventos().lock() {
-            fila.push(event);
-        }
+        let mut fila = travar_fila();
+        try_push(&mut fila, event);
     })));
 }
 
 pub fn drain_events() -> Vec<MenuEvent> {
-    eventos()
-        .lock()
-        .map(|mut f| std::mem::take(&mut *f))
-        .unwrap_or_default()
+    let mut fila = travar_fila();
+    std::mem::take(&mut *fila)
+}
+
+/// Remove o handler global do `muda` no shutdown/drop (issue #64).
+///
+/// `set_event_handler(None)` restaura o canal padrão do `muda` e evita
+/// chamadas a um handler órfão após o app sair. Idempotente.
+pub fn shutdown() {
+    muda::MenuEvent::set_event_handler(None);
+    // Não propaga poisoning no shutdown: apenas tenta esvaziar a fila.
+    if let Ok(mut fila) = eventos().lock() {
+        fila.clear();
+    }
 }
 
 pub fn ctrl(key: Code) -> Accelerator {
@@ -245,5 +302,12 @@ fn init_for_hwnd(menu: &Menu, hwnd: isize) -> Result<(), String> {
 impl Default for NativeMenu {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Garante `set_event_handler(None)` ao descartar o menu (issue #64).
+impl Drop for NativeMenu {
+    fn drop(&mut self) {
+        shutdown();
     }
 }

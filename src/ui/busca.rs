@@ -171,10 +171,20 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
         );
     } else {
+        // #60: `total` real (sem truncamento silencioso) + página atual.
+        let pagina = app.busca_pagina.max(1);
+        let total_paginas = app.busca_total_paginas.max(1);
         ui.label(
-            egui::RichText::new(format!("{} versículos para “{}”", resultados.len(), termo))
-                .size(13.0)
-                .color(p.ink_soft),
+            egui::RichText::new(format!(
+                "{} de {} versículos para “{}” · página {}/{}",
+                resultados.len(),
+                app.busca_total,
+                termo,
+                pagina.min(total_paginas),
+                total_paginas
+            ))
+            .size(13.0)
+            .color(p.ink_soft),
         );
         ui.add_space(10.0);
 
@@ -243,5 +253,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 fn agendar(app: &mut BibliaApp) {
     app.busca_executada = false;
     app.busca_resultados.clear();
+    app.busca_pagina = 1; // #60: nova busca volta à primeira página
     app.busca_pendente = Some(std::time::Instant::now());
 }

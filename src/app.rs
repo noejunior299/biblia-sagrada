@@ -1,7 +1,8 @@
 //! Estado global e comportamentos do aplicativo.
 
 use crate::data::models::{
-    BibliaError, Configuracoes, EstadoImportacao, FamiliaFonte, ResultadoBusca, TamanhoFonte, Tema,
+    BibliaError, Configuracoes, EscopoBusca, EstadoImportacao, FamiliaFonte, Paginacao,
+    ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_PADRAO,
 };
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
@@ -275,6 +276,16 @@ pub struct BibliaApp {
     pub busca_testamento: Option<crate::data::models::Testamento>,
     pub busca_exata: bool,
     pub busca_executada: bool,
+    /// Página atual 1-based (#60 paginação).
+    pub busca_pagina: u32,
+    /// Itens por página (#60; `LIMITE_BUSCA_PADRAO`, configurável, 0=sem limite).
+    pub busca_limite: u32,
+    /// Total de resultados sem aplicar paginação (#60).
+    pub busca_total: i64,
+    /// Total de páginas (#60).
+    pub busca_total_paginas: u32,
+    /// Escopo opcional incluindo `anotacoes`/`favoritos` (#60).
+    pub busca_escopo: EscopoBusca,
     pub busca_pendente: Option<Instant>,
     pub favoritos: Vec<crate::data::models::Favorito>,
     pub favoritos_termo: String,
@@ -289,6 +300,10 @@ pub struct BibliaApp {
     /// Menu nativo da plataforma (#38); `active` indica ocultar o menu egui.
     native_menu: crate::native_menu::NativeMenu,
     native_menu_iniciado: bool,
+    /// `prefers-reduced-motion` (WCAG 2.3.3/2.2.2): desliga animações (#61).
+    pub reduce_motion: bool,
+    /// Escala global da interface (zoom egui); ≥200% suportado (#61).
+    pub escala_global: f32,
     /// `Ctrl+K` pede ao campo de busca que assuma o foco (#21).
     pub foco_busca: bool,
     /// Barra lateral recolhida pelo usuário (#42).
@@ -404,6 +419,11 @@ impl BibliaApp {
             busca_exata: false,
             busca_executada: false,
             busca_pendente: None,
+            busca_pagina: 1,
+            busca_limite: LIMITE_BUSCA_PADRAO,
+            busca_total: 0,
+            busca_total_paginas: 1,
+            busca_escopo: EscopoBusca::Versiculos,
             favoritos: Vec::new(),
             favoritos_termo: String::new(),
             anotacoes: Vec::new(),
@@ -416,6 +436,8 @@ impl BibliaApp {
             erro_inicial: erro_inicial.or(erro_inicial_dados),
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
+            reduce_motion: cfg.reduce_motion,
+            escala_global: cfg.escala_global.clamp(0.5, 3.0),
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.
@@ -462,6 +484,7 @@ impl BibliaApp {
             app.tema_efetivo(),
             app.tamanho_fonte,
             app.familia_fonte,
+            app.reduce_motion,
         );
 
         // Backup automático e aviso do versículo do dia (#31/#32). Num banco
@@ -759,7 +782,9 @@ impl BibliaApp {
     pub fn alternar_tema(&mut self) {
         let proximo = match self.tema_efetivo() {
             Tema::Claro => Tema::Escuro,
-            Tema::Escuro | Tema::Sistema => Tema::Claro,
+            Tema::Escuro => Tema::Claro,
+            Tema::Sistema => Tema::Claro,
+            Tema::AltoContraste => Tema::Claro,
         };
         self.set_tema(proximo);
     }
@@ -935,7 +960,52 @@ impl BibliaApp {
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), Instant::now()));
+        let msg = msg.into();
+        // WCAG 4.1.3: anuncia status para tecnologia assistiva sem roubar foco.
+        crate::a11y::announce(&self.ctx, &msg);
+        self.status = Some((msg, Instant::now()));
+    }
+
+    /// Página anterior da busca (#60); mínimo 1.
+    pub fn busca_pagina_anterior(&mut self) {
+        if self.busca_pagina > 1 {
+            self.busca_pagina -= 1;
+            self.executar_busca();
+        }
+    }
+
+    /// Próxima página da busca (#60); não passa de `busca_total_paginas`.
+    pub fn busca_pagina_proxima(&mut self) {
+        if self.busca_pagina < self.busca_total_paginas {
+            self.busca_pagina += 1;
+            self.executar_busca();
+        }
+    }
+
+    /// Vai para página N (1-based) da busca (#60).
+    pub fn set_busca_pagina(&mut self, pagina: u32) {
+        self.busca_pagina = pagina.max(1).min(self.busca_total_paginas.max(1));
+        self.executar_busca();
+    }
+
+    /// Define limite de itens por página (#60); volta para a página 1.
+    pub fn set_busca_limite(&mut self, limite: u32) {
+        self.busca_limite = limite;
+        self.busca_pagina = 1;
+        self.executar_busca();
+    }
+
+    /// Define escopo da busca incluindo `anotacoes`/`favoritos` (#60).
+    pub fn set_busca_escopo(&mut self, escopo: crate::data::models::EscopoBusca) {
+        self.busca_escopo = escopo;
+        self.busca_pagina = 1;
+        self.executar_busca();
+    }
+
+    /// Anuncia uma mensagem para leitores de tela sem alterar o `status`
+    /// visível (WCAG 4.1.3). `announce`/live region (#61).
+    pub fn announce(&mut self, msg: impl AsRef<str>) {
+        crate::a11y::announce(&self.ctx, msg.as_ref());
     }
 
     /// Recarrega `favoritos`/`anotacoes` (#53).
@@ -1190,6 +1260,8 @@ impl BibliaApp {
         self.busca_pendente = None;
         if termo.chars().count() < 3 {
             self.busca_resultados.clear();
+            self.busca_total = 0;
+            self.busca_total_paginas = 1;
             self.busca_executada = false;
             return;
         }
@@ -1208,14 +1280,18 @@ impl BibliaApp {
                 // Cai para a busca por texto; não mascara como "nada encontrado".
             }
         }
-        match self.db.buscar(
+        match self.db.buscar_paginado(
             &termo,
             self.busca_livro,
             self.busca_testamento,
             self.busca_exata,
+            self.busca_escopo,
+            Paginacao::nova(self.busca_pagina, self.busca_limite),
         ) {
-            Ok(r) => {
-                self.busca_resultados = r;
+            Ok(pagina) => {
+                self.busca_resultados = pagina.itens;
+                self.busca_total = pagina.total;
+                self.busca_total_paginas = pagina.total_paginas;
                 self.busca_executada = true;
             }
             Err(erro) => {
@@ -1223,19 +1299,66 @@ impl BibliaApp {
                     "Não foi possível buscar. Verifique o termo e tente novamente. ({erro})"
                 ));
                 self.busca_resultados.clear();
+                self.busca_total = 0;
+                self.busca_total_paginas = 1;
                 self.busca_executada = true;
             }
         }
     }
 
     fn reapply_theme(&self) {
+        self.aplicar_tema();
+        self.ctx.request_repaint();
+    }
+
+    /// Aplica paleta + `reduce_motion` (#61).
+    fn aplicar_tema(&self) {
         theme::apply(
             &self.ctx,
             self.tema_efetivo(),
             self.tamanho_fonte,
             self.familia_fonte,
+            self.reduce_motion,
         );
-        self.ctx.request_repaint();
+    }
+
+    /// Escala global (zoom egui) persistida; suporta ≥200% (#61).
+    fn aplicar_escala(&self) {
+        self.ctx.set_zoom_factor(self.escala_global.clamp(0.5, 3.0));
+    }
+
+    /// `prefers-reduced-motion` (#61).
+    pub fn set_reduce_motion(&mut self, ativo: bool) {
+        self.reduce_motion = ativo;
+        let _ = self
+            .db
+            .set_configuracao("reduce_motion", &ativo.to_string());
+        self.reapply_theme();
+    }
+
+    /// Ajusta escala global (zoom); truncado a [0.5, 3.0]; persistido.
+    pub fn set_escala_global(&mut self, fator: f32) {
+        self.escala_global = fator.clamp(0.5, 3.0);
+        let _ = self
+            .db
+            .set_configuracao("escala_global", &format!("{}", self.escala_global));
+        self.aplicar_escala();
+        self.reapply_theme();
+    }
+
+    /// Aumenta a escala global; ≥200% suportado.
+    pub fn aumentar_escala_global(&mut self) {
+        self.set_escala_global(self.escala_global + 0.1);
+    }
+
+    /// Diminui a escala global.
+    pub fn diminuir_escala_global(&mut self) {
+        self.set_escala_global(self.escala_global - 0.1);
+    }
+
+    /// Redefine escala global para 100%.
+    pub fn resetar_escala_global(&mut self) {
+        self.set_escala_global(1.0);
     }
 
     pub fn set_tema(&mut self, tema: Tema) {
@@ -1248,6 +1371,7 @@ impl BibliaApp {
             Tema::Claro => "claro",
             Tema::Escuro => "escuro",
             Tema::Sistema => "sistema",
+            Tema::AltoContraste => "alto_contraste",
         };
         self.salvar_configuracao("tema", valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
@@ -1609,6 +1733,42 @@ impl BibliaApp {
                         self.toggle_foco();
                         ui.close_menu();
                     }
+                    ui.separator();
+                    // #61 escala global ≥200% + reduce_motion
+                    if ui.button("Aumentar escala global").clicked() {
+                        self.aumentar_escala_global();
+                        ui.close_menu();
+                    }
+                    if ui.button("Diminuir escala global").clicked() {
+                        self.diminuir_escala_global();
+                        ui.close_menu();
+                    }
+                    if ui.button("Escala 100%").clicked() {
+                        self.resetar_escala_global();
+                        ui.close_menu();
+                    }
+                    if ui.button("Escala 200%").clicked() {
+                        self.set_escala_global(2.0);
+                        ui.close_menu();
+                    }
+                    let rotulo_motion = if self.reduce_motion {
+                        "Animações: desligadas"
+                    } else {
+                        "Animações: ligadas"
+                    };
+                    if ui.button(rotulo_motion).clicked() {
+                        self.set_reduce_motion(!self.reduce_motion);
+                        ui.close_menu();
+                    }
+                    if ui.button("Alto contraste").clicked() {
+                        let novo = if self.tema_efetivo() == Tema::AltoContraste {
+                            Tema::Claro
+                        } else {
+                            Tema::AltoContraste
+                        };
+                        self.set_tema(novo);
+                        ui.close_menu();
+                    }
                     let rotulo = if self.sidebar_recolhida {
                         "Mostrar barra lateral"
                     } else {
@@ -1813,7 +1973,13 @@ impl BibliaApp {
             .expect("o banco em memória deve estar disponível nos testes");
         let cfg = Configuracoes::default();
         theme::install_fonts(ctx);
-        theme::apply(ctx, Tema::Claro, cfg.tamanho_fonte, cfg.familia_fonte);
+        theme::apply(
+            ctx,
+            Tema::Claro,
+            cfg.tamanho_fonte,
+            cfg.familia_fonte,
+            false,
+        );
 
         let mut app = Self {
             db,
@@ -1835,6 +2001,11 @@ impl BibliaApp {
             busca_exata: false,
             busca_executada: false,
             busca_pendente: None,
+            busca_pagina: 1,
+            busca_limite: LIMITE_BUSCA_PADRAO,
+            busca_total: 0,
+            busca_total_paginas: 1,
+            busca_escopo: EscopoBusca::Versiculos,
             favoritos: Vec::new(),
             favoritos_termo: String::new(),
             anotacoes: Vec::new(),
@@ -1847,6 +2018,8 @@ impl BibliaApp {
             erro_inicial: None,
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
+            reduce_motion: false,
+            escala_global: 1.0,
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.
