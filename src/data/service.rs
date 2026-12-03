@@ -840,15 +840,27 @@ impl SqliteBibliaService {
     }
 
     /// Remove um versículo visitado pelo id (#30).
+    ///
+    /// Limpa o cache `ultimo_registrado` apenas quando a linha removida
+    /// apontava para o versículo registrado por último (#50).
     pub fn remover_historico_versiculo(&self, id: i64) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        let versiculo_id_removido: Option<i64> = tx
+            .query_row(
+                "SELECT versiculo_id FROM historico_versiculos WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
         tx.execute(
             "DELETE FROM historico_versiculos WHERE id = ?1",
             params![id],
         )?;
         tx.commit()?;
-        if self.ultimo_registrado.get() == Some(id) {
-            self.ultimo_registrado.set(None);
+        if let Some(versiculo_id_removido) = versiculo_id_removido {
+            if self.ultimo_registrado.get() == Some(versiculo_id_removido) {
+                self.ultimo_registrado.set(None);
+            }
         }
         Ok(())
     }
@@ -2018,6 +2030,41 @@ mod testes {
         s.registrar_versiculo(1).unwrap();
         assert_eq!(s.historico_versiculos().unwrap()[0].versiculo_id, 1);
         assert_eq!(s.historico_versiculos().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn registrar_remover_registrar_versiculo_recria_linha() {
+        let s = servico();
+        let versiculo_id = 7;
+
+        // registrar: cria linha e marca `ultimo_registrado`
+        s.registrar_versiculo(versiculo_id).unwrap();
+        assert_eq!(s.historico_versiculos().unwrap().len(), 1);
+
+        // remover a linha do histórico (id da linha != versiculo_id)
+        let historico_id: i64 = s
+            .conn
+            .query_row(
+                "SELECT id FROM historico_versiculos WHERE versiculo_id = ?1",
+                params![versiculo_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        s.remover_historico_versiculo(historico_id).unwrap();
+        assert!(s.historico_versiculos().unwrap().is_empty());
+
+        // registrar de novo: não pode ser ignorado pelo cache `ultimo_registrado` (#50)
+        s.registrar_versiculo(versiculo_id).unwrap();
+        let hist = s.historico_versiculos().unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].versiculo_id, versiculo_id);
+        let total: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM historico_versiculos", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 1);
     }
 
     #[test]
