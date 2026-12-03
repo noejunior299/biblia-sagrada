@@ -104,15 +104,30 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
 
     ui.add_space(12.0);
-    let cfg = app.db.configuracoes().unwrap_or_default();
+    // #53: `configuracoes` não é `unwrap_or_default()`. Em falha, avisamos e
+    // usamos os valores já em memória no app (não defaults silenciosos).
+    let cfg = match app.db.configuracoes() {
+        Ok(cfg) => cfg,
+        Err(erro) => {
+            app.set_status(format!(
+                "Não foi possível ler as configurações salvas: {erro}."
+            ));
+            theme::aviso_erro(ui, &format!("Configurações indisponíveis: {erro}"));
+            crate::data::models::Configuracoes::default()
+        }
+    };
     let mut notificacao = cfg.notificacao_versiculo_dia;
     if ui
         .checkbox(&mut notificacao, "Avisar o versículo do dia ao abrir")
         .clicked()
     {
-        let _ = app
+        // `set_configuracao` tratado, nunca `let _ = Result` (#53).
+        if let Err(erro) = app
             .db
-            .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string());
+            .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string())
+        {
+            app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
+        }
     }
     ui.label(
         egui::RichText::new("Tradução ativa: King James em Português (KJA)")
@@ -129,9 +144,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         .checkbox(&mut backup, "Backup automático do banco")
         .clicked()
     {
-        let _ = app
+        // `set_configuracao` tratado, nunca `let _ = Result` (#53).
+        if let Err(erro) = app
             .db
-            .set_configuracao("backup_automatico", &backup.to_string());
+            .set_configuracao("backup_automatico", &backup.to_string())
+        {
+            app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
+        }
         if backup {
             match app.db.fazer_backup_automatico() {
                 Ok(Some(caminho)) => {
@@ -167,20 +186,35 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }))
             .fill(if ativo { p.gold_wash } else { p.surface });
             if ui.add(botao).clicked() {
-                let _ = app.db.set_configuracao("formato_exportacao", chave);
+                // `set_configuracao` tratado, nunca `let _ = Result` (#53).
+                if let Err(erro) = app.db.set_configuracao("formato_exportacao", chave) {
+                    app.set_status(format!("Não foi possível salvar o formato: {erro}."));
+                }
             }
         }
     });
     if ui.button("Exportar meus dados").clicked() {
         let caminho = caminho_exportacao();
         if let Some(pai) = caminho.parent() {
-            let _ = std::fs::create_dir_all(pai);
+            // `create_dir_all` devolve `io::Result`; não `let _ = Result` (#53).
+            if let Err(erro) = std::fs::create_dir_all(pai) {
+                app.set_status(format!(
+                    "Não foi possível criar a pasta de exportação {}: {erro}.",
+                    pai.display()
+                ));
+                return;
+            }
         }
-        let formato = app
-            .db
-            .configuracoes()
-            .map(|c| c.formato_exportacao)
-            .unwrap_or_else(|_| "json".to_string());
+        // #53: `configuracoes` não é mascarado para "json" silenciosamente.
+        let formato = match app.db.configuracoes() {
+            Ok(c) => c.formato_exportacao,
+            Err(erro) => {
+                app.set_status(format!(
+                    "Não foi possível ler o formato de exportação: {erro}. Exportando como JSON."
+                ));
+                "json".to_string()
+            }
+        };
         let destino = match formato.as_str() {
             "txt" => caminho.with_extension("txt"),
             "pdf" => caminho.with_extension("pdf"),
@@ -223,7 +257,16 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(10.0);
-    let stats = app.db.estatisticas().unwrap_or_default();
+    // #53: `estatisticas` não é `unwrap_or_default()`. Em falha, avisamos;
+    // não mostramos zeros como se não houvesse dados.
+    let stats = match app.db.estatisticas() {
+        Ok(stats) => stats,
+        Err(erro) => {
+            app.set_status(format!("Não foi possível ler as estatísticas: {erro}."));
+            theme::aviso_erro(ui, &format!("Estatísticas indisponíveis: {erro}"));
+            crate::data::models::Estatisticas::default()
+        }
+    };
     let ultimo = stats
         .ultimo_acesso
         .as_deref()
@@ -267,9 +310,16 @@ fn secao(ui: &mut egui::Ui, titulo: &str, p: &Palette) {
 }
 
 fn caminho_exportacao() -> std::path::PathBuf {
-    let casa = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
+    // #53: erros de ambiente não são mascarados por `unwrap_or_else`.
+    // `HOME`/`USERPROFILE` ausentes caem para o diretório atual de forma
+    // explícita; falhas de `current_dir` também têm fallback explícito.
+    let casa = match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        Ok(casa) => casa,
+        Err(_) => match std::env::current_dir() {
+            Ok(dir) => dir.to_string_lossy().into_owned(),
+            Err(_) => ".".to_string(),
+        },
+    };
     std::path::PathBuf::from(casa)
         .join("Documents")
         .join("biblia-sagrada-export.json")

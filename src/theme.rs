@@ -142,6 +142,17 @@ pub fn botao_acao(
     resposta
 }
 
+/// Aviso não-bloqueante de falha de dados (#53).
+///
+/// Usa `visuals.error_fg_color` (mapeado para a cor `wine` da paleta), não
+/// esconde nem esvazia; mostra o que falhou. Não bloqueia a UI.
+pub fn aviso_erro(ui: &mut egui::Ui, mensagem: &str) {
+    let cor = ui.visuals().error_fg_color;
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(mensagem).size(12.0).color(cor));
+    ui.add_space(6.0);
+}
+
 /// Linha discreta de metadados: rótulo à esquerda, valor à direita.
 /// Sem card, sem sombra, sem caixa alta — usada em Sobre e Configurações.
 pub fn linha(ui: &mut egui::Ui, rotulo: &str, valor: &str, p: &Palette) {

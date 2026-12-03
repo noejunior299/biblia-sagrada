@@ -21,6 +21,11 @@ impl Testamento { pub fn as_str(&self) -> &'static str; }
 #[derive(Debug, Clone)] pub struct Versiculo {
     pub id: i64, pub livro_id: i64, pub capitulo: i32, pub numero: i32, pub texto: String,
 }
+#[derive(Debug, Clone)] pub struct ReferenciaCruzada {
+    pub id: i64, pub versiculo_id: i64, pub referencia_versiculo_id: i64, pub votos: i32,
+    pub livro_id: i64, pub livro_nome: String, pub abreviacao: String, pub capitulo: i32,
+    pub versiculo_numero: i32, pub texto: String, pub testamento: Testamento,
+}
 #[derive(Debug, Clone)] pub struct Favorito {
     pub id: i64, pub versiculo_id: i64, pub criado_em: String,
     pub livro_nome: String, pub abreviacao: String, pub capitulo: i32,
@@ -67,6 +72,7 @@ impl SqliteBibliaService {
     pub fn versiculos(&self, livro_id: i64, capitulo: i32) -> Result<Vec<Versiculo>>;
     pub fn versiculo(&self, id: i64) -> Result<Option<(Versiculo, String)>>; // + nome do livro
     pub fn buscar(&self, termo: &str, livro_id: Option<i64>, testamento: Option<Testamento>, exata: bool) -> Result<Vec<ResultadoBusca>>;
+    pub fn referencias_cruzadas(&self, versiculo_id: i64) -> Result<Vec<ReferenciaCruzada>>; // #57, ordena votos DESC + canônica
     pub fn favoritos(&self) -> Result<Vec<Favorito>>;
     pub fn is_favorito(&self, versiculo_id: i64) -> Result<bool>;
     pub fn toggle_favorito(&self, versiculo_id: i64) -> Result<bool>; // true = agora é favorito

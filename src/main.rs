@@ -19,12 +19,18 @@ fn main() -> eframe::Result<()> {
     // A barra egui, o menu Arquivo/Navegação e os aceleradores de plataforma
     // (Ctrl+N, Ctrl+F, Ctrl+Shift+A, Ctrl+Shift+T, F11, Ctrl+Q) ficam em
     // `BibliaApp`; a tela cheia usa `ViewportCommand::Fullscreen`.
+    // #55: persistência de janela do eframe. `persist_window` restaura tamanho
+    // e posição; `persistence_path` guarda os dados ao lado do banco do app
+    // (efetivo com a feature `persistence`; harmless caso contrário).
+    let persistencia = dirs::data_local_dir().map(|d| d.join("biblia-sagrada").join("eframe"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Bíblia Sagrada")
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([820.0, 600.0])
             .with_icon(window_icon()),
+        persist_window: true,
+        persistence_path: persistencia,
         ..Default::default()
     };
 

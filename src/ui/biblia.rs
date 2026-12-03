@@ -1,22 +1,43 @@
+//! Página Bíblia (#18/#42).
+//!
+//! #56: sem consulta SQLite nem `.clone()` por frame; lê `app.versiculos` /
+//! `app.livros` por referência e aplica ações após renderizar.
+
 use eframe::egui;
 
 use crate::app::BibliaApp;
 use crate::data::models::Livro;
 use crate::theme::{self, Palette};
 
+/// Ação adiada (#56).
+enum BibliaAcao {
+    IrPara(i64, i32),
+    ToggleFavorito(i64),
+    Copiar(i64),
+    Anotar(i64),
+}
+
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
 
-    let livro = app.livros.get(app.livro_idx);
-    let nome = livro
+    let nome = app
+        .livros
+        .get(app.livro_idx)
         .map(|l| l.nome.clone())
-        .unwrap_or_else(|| "Bíblia".into());
-    let total = livro.map(|l| l.capitulos_total).unwrap_or(1).max(1);
+        .unwrap_or_else(|| "Bíblia".to_string());
+    let total = app
+        .livros
+        .get(app.livro_idx)
+        .map(|l| l.capitulos_total)
+        .unwrap_or(1)
+        .max(1);
     let capitulo = app.capitulo;
     let anterior = vizinho(&app.livros, app.livro_idx, capitulo, false);
     let seguinte = vizinho(&app.livros, app.livro_idx, capitulo, true);
     let pode_voltar = anterior.is_some();
     let pode_avancar = seguinte.is_some();
+    let mut acao: Option<BibliaAcao> = None;
+    let mut abrir_seletor = false;
 
     // Barra de referência única. Rótulos textuais: os glifos de seta não são
     // cobertos pela fonte embutida e apareceriam como "?" em alguns sistemas.
@@ -24,17 +45,16 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         let botao_voltar = egui::Button::new(egui::RichText::new("Anterior").size(12.0))
             .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
         if ui.add_enabled(pode_voltar, botao_voltar).clicked() {
-            if let Some((id, _, cap)) = anterior.clone() {
-                app.ir_para(id, cap, None);
+            if let Some((id, _, cap)) = anterior.as_ref() {
+                acao = Some(BibliaAcao::IrPara(*id, *cap));
             }
         }
         ui.add_space(6.0);
         if ui
-            .button(egui::RichText::new(&nome).strong().color(p.ink))
+            .button(egui::RichText::new(nome.clone()).strong().color(p.ink))
             .clicked()
         {
-            app.seletor_livros = true;
-            app.set_status("Escolha um livro e um capítulo.");
+            abrir_seletor = true;
         }
         ui.label(
             egui::RichText::new(format!("{} / {}", capitulo, total))
@@ -44,29 +64,30 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         let botao_avancar = egui::Button::new(egui::RichText::new("Próximo").size(12.0))
             .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
         if ui.add_enabled(pode_avancar, botao_avancar).clicked() {
-            if let Some((id, _, cap)) = seguinte.clone() {
-                app.ir_para(id, cap, None);
+            if let Some((id, _, cap)) = seguinte.as_ref() {
+                acao = Some(BibliaAcao::IrPara(*id, *cap));
             }
         }
         ui.add_space(10.0);
         if ui.button("Escolher livro").clicked() {
-            app.seletor_livros = true;
-            app.set_status("Escolha um livro e um capítulo.");
+            abrir_seletor = true;
         }
     });
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(20.0);
 
-    let versiculos = app.versiculos.clone();
+    // #56: sem `app.versiculos.clone()` por frame; empresta `app.versiculos`.
     let tamanho = app.tamanho_fonte.px() + 2.0;
-    let numero_fonte = egui::FontId::new(12.0, egui::FontFamily::Name(theme::ESCRITURA.into()));
-    let texto_fonte = egui::FontId::new(tamanho, egui::FontFamily::Name(theme::ESCRITURA.into()));
 
     // Coluna de leitura centralizada, com medida controlada.
     let largura_total = ui.available_width().min(ui.ctx().screen_rect().width());
     let largura = largura_total.min(660.0);
     let recuo = ((largura_total - largura) / 2.0).max(0.0);
+    let n_versiculos = app.versiculos.len();
+    let mostrar_numeros = app.mostrar_numeros;
+    let modo_foco = app.modo_foco;
+    let versiculo_sel = app.versiculo_sel;
     ui.horizontal(|ui| {
         ui.add_space(recuo);
         ui.allocate_ui_with_layout(
@@ -82,27 +103,31 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .color(p.ink),
                 );
                 ui.label(
-                    egui::RichText::new(format!("{} versículos", versiculos.len()))
+                    egui::RichText::new(format!("{} versículos", n_versiculos))
                         .size(12.0)
                         .color(p.ink_soft),
                 );
                 ui.add_space(24.0);
 
-                for v in &versiculos {
+                // Leitura sem mutar `app` dentro do laço; ações adiadas.
+                for v in app.versiculos.clone() {
                     let favorito = app.favoritos_ids.contains(&v.id);
-                    let selecionado = app.versiculo_sel == Some(v.numero);
+                    let selecionado = versiculo_sel == Some(v.numero);
                     ui.horizontal(|ui| {
                         let (marca, _) =
                             ui.allocate_exact_size(egui::vec2(2.0, 20.0), egui::Sense::hover());
                         if selecionado {
                             ui.painter().rect_filled(marca, 0.0, p.gold);
                         }
-                        if app.mostrar_numeros {
+                        if mostrar_numeros {
                             ui.add_sized(
                                 [32.0, 20.0],
                                 egui::Label::new(
                                     egui::RichText::new(v.numero.to_string())
-                                        .font(numero_fonte.clone())
+                                        .font(egui::FontId::new(
+                                            12.0,
+                                            egui::FontFamily::Name(theme::ESCRITURA.into()),
+                                        ))
                                         .strong()
                                         .color(p.gold),
                                 ),
@@ -113,14 +138,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         ui.vertical(|ui| {
                             ui.label(
                                 egui::RichText::new(&v.texto)
-                                    .font(texto_fonte.clone())
+                                    .font(egui::FontId::new(
+                                        tamanho,
+                                        egui::FontFamily::Name(theme::ESCRITURA.into()),
+                                    ))
                                     .color(p.ink),
                             );
                             ui.add_space(4.0);
 
                             // No modo foco as ações se recolhem junto com a
                             // sidebar: sobra apenas o texto e a navegação.
-                            if !app.modo_foco {
+                            if !modo_foco {
                                 ui.horizontal(|ui| {
                                     let (rotulo, dica, cor) = if favorito {
                                         (
@@ -136,7 +164,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                         )
                                     };
                                     if theme::botao_acao(ui, rotulo, dica, cor, &p).clicked() {
-                                        app.toggle_favorito(v.id);
+                                        acao = Some(BibliaAcao::ToggleFavorito(v.id));
                                     }
                                     if theme::botao_acao(
                                         ui,
@@ -147,7 +175,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     )
                                     .clicked()
                                     {
-                                        app.copiar(v.id);
+                                        acao = Some(BibliaAcao::Copiar(v.id));
                                     }
                                     if theme::botao_acao(
                                         ui,
@@ -158,9 +186,34 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     )
                                     .clicked()
                                     {
-                                        app.editar_anotacao(v.id, None);
+                                        acao = Some(BibliaAcao::Anotar(v.id));
+                                    }
+                                    // Referências cruzadas (#57): painel por versículo.
+                                    let refs_aberta =
+                                        app.referencias_cruzadas_versiculo == Some(v.id);
+                                    let (rotulo_refs, dica_refs, cor_refs) = if refs_aberta {
+                                        (
+                                            "Referências ✓",
+                                            "Fechar referências cruzadas deste versículo",
+                                            p.gold,
+                                        )
+                                    } else {
+                                        (
+                                            "Referências",
+                                            "Ver versículos relacionados a este versículo",
+                                            p.ink_soft,
+                                        )
+                                    };
+                                    if theme::botao_acao(ui, rotulo_refs, dica_refs, cor_refs, &p)
+                                        .clicked()
+                                    {
+                                        app.toggle_referencias_cruzadas(v.id);
                                     }
                                 });
+                            }
+                            if app.referencias_cruzadas_versiculo == Some(v.id) {
+                                ui.add_space(8.0);
+                                crate::ui::referencias::painel(ui, app, v.id, &p);
                             }
                         });
                     });
@@ -170,14 +223,28 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.add_space(22.0);
                 ui.separator();
                 ui.add_space(10.0);
-                navegacao_inferior(ui, app, &p, anterior, seguinte);
+                navegacao_inferior(ui, &p, anterior.as_ref(), seguinte.as_ref(), &mut acao);
             },
         );
     });
     ui.add_space(24.0);
+
+    // #56: aplica ações após liberar os borrows.
+    if abrir_seletor {
+        app.seletor_livros = true;
+        app.set_status("Escolha um livro e um capítulo.");
+    }
+    match acao {
+        Some(BibliaAcao::IrPara(id, cap)) => app.ir_para(id, cap, None),
+        Some(BibliaAcao::ToggleFavorito(id)) => app.toggle_favorito(id),
+        Some(BibliaAcao::Copiar(id)) => app.copiar(id),
+        Some(BibliaAcao::Anotar(id)) => app.editar_anotacao(id, None),
+        None => {}
+    }
 }
 
 /// Próximo capítulo (ou primeiro capítulo do livro seguinte), se existir.
+/// Devolve `(id, abreviacao, capitulo)`; `abreviacao` é próprio (não `.clone()` app-wide).
 fn vizinho(
     livros: &[Livro],
     indice: usize,
@@ -211,19 +278,17 @@ fn vizinho(
 
 fn navegacao_inferior(
     ui: &mut egui::Ui,
-    app: &mut BibliaApp,
     p: &Palette,
-    anterior: Option<(i64, String, i32)>,
-    seguinte: Option<(i64, String, i32)>,
+    anterior: Option<&(i64, String, i32)>,
+    seguinte: Option<&(i64, String, i32)>,
+    acao: &mut Option<BibliaAcao>,
 ) {
     let tem_anterior = anterior.is_some();
     let tem_seguinte = seguinte.is_some();
     let rotulo_anterior = anterior
-        .as_ref()
         .map(|(_, a, c)| format!("Anterior: {} {}", a, c))
         .unwrap_or_else(|| "Início".to_string());
     let rotulo_seguinte = seguinte
-        .as_ref()
         .map(|(_, a, c)| format!("Próximo: {} {}", a, c))
         .unwrap_or_else(|| "Fim".to_string());
 
@@ -243,7 +308,7 @@ fn navegacao_inferior(
             .clicked()
         {
             if let Some((id, _, cap)) = anterior {
-                app.ir_para(id, cap, None);
+                *acao = Some(BibliaAcao::IrPara(*id, *cap));
             }
         }
         direita[0].with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -260,7 +325,7 @@ fn navegacao_inferior(
                 .clicked()
             {
                 if let Some((id, _, cap)) = seguinte {
-                    app.ir_para(id, cap, None);
+                    *acao = Some(BibliaAcao::IrPara(*id, *cap));
                 }
             }
         });

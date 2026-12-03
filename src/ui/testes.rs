@@ -25,14 +25,14 @@ fn app_de_teste() -> (egui::Context, BibliaApp) {
 fn desenhar(ctx: &egui::Context, app: &mut BibliaApp, desenho: Desenho) {
     ctx.begin_pass(Default::default());
     egui::CentralPanel::default().show(ctx, |ui| desenho(ui, app));
-    let _ = ctx.end_pass();
+    drop(ctx.end_pass()); // não `let _ = ...`; FullOutput não é Result
 }
 
 fn desenhar_overlays(ctx: &egui::Context, app: &mut BibliaApp) {
     ctx.begin_pass(Default::default());
     egui::CentralPanel::default().show(ctx, |_| {});
     crate::ui::overlays::ui(ctx, app);
-    let _ = ctx.end_pass();
+    drop(ctx.end_pass()); // não `let _ = ...`; FullOutput não é Result
 }
 
 #[test]
@@ -57,13 +57,16 @@ fn paginas_desenham_sem_panico() {
 #[test]
 fn historico_com_apenas_versiculos_visitados() {
     let (ctx, mut app) = app_de_teste();
-    let _ = app.db.limpar_historico();
+    app.db
+        .limpar_historico()
+        .expect("limpar histórico no banco em memória");
 
     let id = app
         .db
         .versiculos(1, 1)
-        .ok()
-        .and_then(|v| v.first().map(|versiculo| versiculo.id));
+        .expect("versículos no banco em memória")
+        .first()
+        .map(|versiculo| versiculo.id);
     if let Some(id) = id {
         app.db
             .registrar_versiculo(id)
@@ -76,8 +79,46 @@ fn historico_com_apenas_versiculos_visitados() {
     desenhar(&ctx, &mut app, crate::ui::historico::ui);
 
     // Limpeza também precisa desenhar sem panico e não mexer nos favoritos.
-    let _ = app.db.limpar_historico();
+    app.db
+        .limpar_historico()
+        .expect("limpar histórico no banco em memória");
     desenhar(&ctx, &mut app, crate::ui::historico::ui);
+}
+
+/// #57: painel por versículo de referências cruzadas desenha sem panico e
+/// navega para o versículo alvo.
+#[test]
+fn referencias_cruzadas_painel_e_navegacao_sem_panico() {
+    let (ctx, mut app) = app_de_teste();
+    app.navegar(Pagina::Biblia);
+    app.carregar_capitulo_avisando();
+
+    let id = app.versiculos.first().map(|v| v.id).expect("versículo");
+    // Abre o painel por versículo.
+    app.toggle_referencias_cruzadas(id);
+    assert_eq!(app.referencias_cruzadas_versiculo, Some(id));
+    desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+
+    // Navegar para o primeiro alvo fecha o painel e muda de versículo.
+    if let Some(alvo) = app.referencias_cruzadas.first().cloned() {
+        app.abrir_versiculo(alvo.referencia_versiculo_id);
+        assert!(app.referencias_cruzadas_versiculo.is_none());
+        assert!(app.referencias_cruzadas.is_empty());
+        desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+        // A navegação realmente moveu o cursor de leitura.
+        assert!(
+            app.versiculo_sel.is_some(),
+            "navegação não selecionou versículo"
+        );
+    } else {
+        // Sem referências, o painel ainda desenha sem panico.
+        assert!(app.referencias_cruzadas.is_empty());
+    }
+
+    // Fechar explicitamente.
+    app.toggle_referencias_cruzadas(id);
+    app.toggle_referencias_cruzadas(id);
+    assert!(app.referencias_cruzadas_versiculo.is_none());
 }
 
 /// Fluxos básicos (#28): navegação, busca, favoritar e editor de anotação,
@@ -88,8 +129,9 @@ fn fluxos_e_modais_desenham_sem_panico() {
     let id = app
         .db
         .versiculos(1, 1)
-        .ok()
-        .and_then(|v| v.first().map(|versiculo| versiculo.id));
+        .expect("versículos no banco em memória")
+        .first()
+        .map(|versiculo| versiculo.id);
 
     app.navegar(Pagina::Busca);
     app.busca_termo = "Deus".to_owned();
@@ -121,4 +163,82 @@ fn fluxos_e_modais_desenham_sem_panico() {
     app.seletor_livros = true;
     desenhar_overlays(&ctx, &mut app);
     app.seletor_livros = false;
+}
+
+// ----------------------------------------------------------------------------
+// Issue #53 — caminho de erro: falhas de dados NUNCA são engolidas.
+// ----------------------------------------------------------------------------
+
+/// `BibliaError` propagado vira aviso não-bloqueante; nada é silenciado.
+#[test]
+fn erro_de_dados_nao_e_engolido_aviso_nao_bloqueante() {
+    let (ctx, mut app) = app_de_teste();
+    drop(ctx); // contexto não é necessário para este caminho
+
+    // Antes: nenhum aviso.
+    assert!(app.status.is_none());
+
+    app.avisar_falha_dados(
+        "carregar o capítulo",
+        &crate::data::models::BibliaError::Outro("falha simulada de SQLite".to_owned()),
+    );
+
+    let (mensagem, _instante) = app
+        .status
+        .clone()
+        .expect("falha de dados deve produzir aviso, não silêncio");
+    // Não mascara: a causa aparece; a ação é sugerida; dados são preservados.
+    assert!(mensagem.contains("Não foi possível carregar o capítulo"));
+    assert!(mensagem.contains("falha simulada de SQLite"));
+    assert!(mensagem.contains("mantidos"));
+    assert!(mensagem.contains("tente novamente"));
+}
+
+/// `carregar_capitulo` devolve `Result` (não `()` mascarado). No caminho
+/// feliz em memória retorna `Ok(())`; a assinatura prova que `Err` propaga.
+#[test]
+fn carregar_capitulo_retorna_result_e_nao_mascara() {
+    let (_ctx, mut app) = app_de_teste();
+    app.pagina = Pagina::Biblia;
+    // Caminho feliz não é "empty como se não houvesse dados".
+    app.carregar_capitulo()
+        .expect("carregar capítulo no banco em memória");
+    assert!(!app.versiculos.is_empty() || app.livros.is_empty());
+}
+
+/// `recarregar_colecoes` devolve `Result` (#53); em memória, `Ok`.
+#[test]
+fn recarregar_colecoes_retorna_result_e_nao_mascara() {
+    let (_ctx, mut app) = app_de_teste();
+    app.recarregar_colecoes()
+        .expect("recarregar coleções no banco em memória");
+}
+
+// ----------------------------------------------------------------------------
+// Issue #63 — memória: ids de ScrollArea por capítulo não crescem sem limite.
+// ----------------------------------------------------------------------------
+
+#[test]
+fn scroll_area_memoria_nao_cresce_indefinidamente() {
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let mut app = app_de_teste().1;
+
+    // Estado de rolagem por capítulo; 1.189 capítulos + páginas.
+    let base = ctx.data(|d| d.len());
+    for cap in 1..=1189_i32 {
+        let id = egui::Id::new(format!("tela-biblia-1-{cap}"));
+        // Simula rolagem persistida sob esse id (como `ScrollArea` faz).
+        ctx.data_mut(|d| d.insert_persisted(id, egui::containers::scroll_area::State::default()));
+        // Nossa limpeza ao trocar de rolagem (#63).
+        app.registrar_id_scroll(&ctx, id);
+    }
+
+    // Sem limpeza haveria ~1189 estados acumulados; com `registrar_id_scroll`
+    // removendo o anterior, resta no máximo o id atual.
+    let depois = ctx.data(|d| d.len());
+    assert!(
+        depois <= base + 1,
+        "egui::Memory cresceu sem limite: base={base} depois={depois}"
+    );
 }

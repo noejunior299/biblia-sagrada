@@ -11,22 +11,36 @@ use crate::app::{BibliaApp, Pagina};
 use crate::data::models::{Historico, HistoricoVersiculo};
 use crate::theme::{self, Palette};
 
-thread_local! {
-    /// Busca local, compartilhada pelas duas seções.
-    static TERMO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    /// 0 = mais recentes, 1 = mais antigos.
-    static ORDEM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-    /// A confirmação de "Limpar histórico" vive fora do App (que não tem campo
-    /// para ela) e só é exibida depois do clique no botão.
-    static CONFIRMAR_LIMPEZA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+// O estado que antes vivia em `thread_local!` (#55) agora mora em `BibliaApp::ui`
+// (`crate::ui::EstadoUi`): `historico_termo`, `historico_ordem`,
+// `historico_confirmar_limpeza`.
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
 
-    let capitulos = app.db.historico().unwrap_or_default();
-    let versiculos = app.db.historico_versiculos().unwrap_or_default();
-    let termo = TERMO.with(|t| t.borrow().clone());
+    // #53: `historico*` não são `unwrap_or_default()`. Em falha, avisamos e
+    // NÃO mostramos "histórico vazio" como se não houvesse dados.
+    let mut erro_leitura: Option<String> = None;
+    let capitulos = match app.db.historico() {
+        Ok(v) => v,
+        Err(erro) => {
+            app.set_status(format!("Não foi possível ler o histórico: {erro}."));
+            erro_leitura = Some(format!("Histórico indisponível: {erro}"));
+            Vec::new()
+        }
+    };
+    let versiculos = match app.db.historico_versiculos() {
+        Ok(v) => v,
+        Err(erro) => {
+            app.set_status(format!(
+                "Não foi possível ler os versículos visitados: {erro}."
+            ));
+            erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
+            Vec::new()
+        }
+    };
+    // #55: estado antes em `thread_local!`, agora em `BibliaApp::ui`.
+    let termo = app.ui.historico_termo.clone();
 
     ui.add_space(24.0);
     ui.label(
@@ -42,9 +56,19 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     );
     ui.add_space(18.0);
 
+    // #53: falha de leitura ≠ histórico vazio. Mostramos aviso não-bloqueante
+    // e nunca renderizamos estado vazio como se não houvesse dados.
+    if let Some(msg) = &erro_leitura {
+        theme::aviso_erro(ui, msg);
+    }
+
     // Um único estado vazio quando não há nada registrado: nunca duas
     // mensagens concorrentes nas duas seções (#30).
-    if capitulos.is_empty() && versiculos.is_empty() && termo.trim().is_empty() {
+    if erro_leitura.is_none()
+        && capitulos.is_empty()
+        && versiculos.is_empty()
+        && termo.trim().is_empty()
+    {
         vazio(
             ui,
             app,
@@ -63,9 +87,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .background_color(p.surface)
             .font(fonte_campo),
     );
-    TERMO.with(|t| *t.borrow_mut() = campo_termo.clone());
+    app.ui.historico_termo = campo_termo.clone();
 
-    let ordem = ORDEM.get();
+    let ordem = app.ui.historico_ordem;
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let rotulo = if ordem == 0 {
@@ -74,7 +98,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             "Ordenar: mais antigos"
         };
         if ui.button(rotulo).clicked() {
-            ORDEM.set(if ordem == 0 { 1 } else { 0 });
+            app.ui.historico_ordem = if ordem == 0 { 1 } else { 0 };
         }
         ui.label(
             egui::RichText::new(format!(
@@ -91,7 +115,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .on_hover_text("Apaga capítulos e versículos visitados")
                 .clicked()
             {
-                CONFIRMAR_LIMPEZA.set(true);
+                app.ui.historico_confirmar_limpeza = true;
             }
         });
     });
@@ -161,7 +185,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         );
         ui.add_space(8.0);
         if ui.button("Limpar busca").clicked() {
-            TERMO.with(|t| t.borrow_mut().clear());
+            app.ui.historico_termo.clear();
         }
     } else {
         secao_capitulos(ui, app, &p, &capitulos_filtrados);
@@ -170,7 +194,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
     ui.add_space(24.0);
 
-    if CONFIRMAR_LIMPEZA.get() {
+    if app.ui.historico_confirmar_limpeza {
         confirmar_limpeza(ui, app, &p);
     }
 }
@@ -190,12 +214,14 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
         let referencia = format!("{} {}", h.abreviacao, h.capitulo);
         let livro = h.livro_nome.clone();
         let quando = crate::util::data_relativa(&h.acessado_em);
-        let trecho = app
-            .db
-            .versiculos(h.livro_id, h.capitulo)
-            .ok()
-            .and_then(|v| v.first().map(|x| crate::util::truncar(&x.texto, 110)))
-            .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned());
+        // #53: erro de leitura do versículo não é `.ok()` mascarado.
+        let trecho = match app.db.versiculos(h.livro_id, h.capitulo) {
+            Ok(v) => v
+                .first()
+                .map(|x| crate::util::truncar(&x.texto, 110))
+                .unwrap_or_else(|| "Abra o capítulo para ler o texto.".to_owned()),
+            Err(erro) => format!("(não foi possível ler o texto: {erro})"),
+        };
         let id = h.id;
         let livro_id = h.livro_id;
         let capitulo = h.capitulo;
@@ -367,17 +393,17 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         cancelar = true;
     }
     if cancelar {
-        CONFIRMAR_LIMPEZA.set(false);
+        app.ui.historico_confirmar_limpeza = false;
     }
     if limpar {
         match app.db.limpar_historico() {
             Ok(()) => {
                 app.set_status("Histórico limpo.");
-                TERMO.with(|t| t.borrow_mut().clear());
-                ORDEM.set(0);
+                app.ui.historico_termo.clear();
+                app.ui.historico_ordem = 0;
             }
             Err(e) => app.set_status(format!("Não foi possível limpar o histórico: {e}")),
         }
-        CONFIRMAR_LIMPEZA.set(false);
+        app.ui.historico_confirmar_limpeza = false;
     }
 }

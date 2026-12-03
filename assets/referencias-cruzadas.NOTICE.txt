@@ -1,0 +1,9 @@
+assets/referencias-cruzadas.json
+
+Derivado de OpenBible Cross References (CC-BY 4.0).
+Fonte: https://www.openbible.info/labs/cross-references/
+Licença: https://creativecommons.org/licenses/by/4.0/
+
+Remapeado à versificação canônica KJV/KJA; votos da comunidade preservados;
+entradas com votos negativos e auto-referências removidas; intervalos
+apontam ao primeiro versículo do intervalo. Veja docs/proposta-57.md.
