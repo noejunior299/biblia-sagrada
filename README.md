@@ -83,6 +83,8 @@ cargo rpm build    # gera .rpm em target/release/rpmbuild/RPMS/x86_64/
 
 AppImage: `scripts/make-appimage.sh`. Windows (.zip) e macOS (.app/.dmg) são gerados pelo CI no GitHub Actions; veja [`docs/packaging-roadmap.md`](./docs/packaging-roadmap.md).
 
+Repositório APT assinado no GitHub Pages (`sudo apt install biblia-sagrada`): [`docs/apt-repo.md`](./docs/apt-repo.md).
+
 O passo a passo completo, incluindo a versão da release e os comandos de publicação, está em [`docs/release.md`](./docs/release.md).
 
 ### Capturas de tela
