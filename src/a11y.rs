@@ -103,7 +103,9 @@ pub fn luminance(c: egui::Color32) -> f32 {
 
 /// Limite WCAG AA para texto normal.
 pub const CONTRASTE_AA_TEXTO: f32 = 4.5;
-/// Limite WCAG AA para texto grande e elementos não-texto.
+/// Limite WCAG AA para texto grande.
 pub const CONTRASTE_AA_GRANDE: f32 = 3.0;
+/// Limite WCAG AA para contraste de não-texto (1.4.11).
+pub const CONTRASTE_AA_NAO_TEXTO: f32 = 3.0;
 /// Limite WCAG AAA para texto normal (alto contraste).
 pub const CONTRASTE_AAA_TEXTO: f32 = 7.0;

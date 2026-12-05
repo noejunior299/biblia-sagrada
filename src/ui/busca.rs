@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::BibliaApp;
-use crate::data::models::Testamento;
+use crate::data::models::{Testamento, LIMITE_BUSCA_MAXIMO};
 use crate::theme;
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -147,6 +147,40 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(14.0);
 
     let termo = app.busca_termo.trim().to_string();
+    // #60 P2: tamanho de página na UI.
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Por página")
+                .size(13.0)
+                .color(p.ink_soft),
+        );
+        let atual = app.busca_limite;
+        let texto = if atual == 0 {
+            "Tudo".to_owned()
+        } else {
+            atual.to_string()
+        };
+        egui::ComboBox::from_id_salt("busca-tamanho-pagina")
+            .selected_text(texto)
+            .show_ui(ui, |ui| {
+                for n in [20u32, 50, 100, 200, LIMITE_BUSCA_MAXIMO] {
+                    if ui
+                        .selectable_value(&mut app.busca_limite, n, n.to_string())
+                        .clicked()
+                    {
+                        app.set_busca_limite(n);
+                    }
+                }
+                if ui
+                    .selectable_value(&mut app.busca_limite, 0, "Tudo")
+                    .clicked()
+                {
+                    app.set_busca_limite(0);
+                }
+            });
+    });
+    ui.add_space(8.0);
+
     // #56: por referência; sem `app.busca_resultados.clone()`.
     let resultados = &app.busca_resultados;
 
@@ -190,6 +224,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
         // #56: ações adiadas; `resultados` emprestado de `app`.
         let mut acao: Option<(u8, i64)> = None; // 0=abrir,1=favorito,2=anotar
+        let mut ir_pagina: Option<u32> = None;
         for r in resultados {
             ui.horizontal(|ui| {
                 ui.label(
@@ -243,6 +278,27 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             Some((1, id)) => app.toggle_favorito(id),
             Some((2, id)) => app.editar_anotacao(id, None),
             _ => {}
+        }
+        // #60 P2: paginação.
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let pagina = app.busca_pagina.max(1).min(total_paginas);
+            if ui
+                .add_enabled(pagina > 1, egui::Button::new("Página anterior"))
+                .clicked()
+            {
+                ir_pagina = Some(pagina.saturating_sub(1));
+            }
+            ui.label(format!("página {pagina}/{total_paginas}"));
+            if ui
+                .add_enabled(pagina < total_paginas, egui::Button::new("Próxima página"))
+                .clicked()
+            {
+                ir_pagina = Some(pagina + 1);
+            }
+        });
+        if let Some(p) = ir_pagina {
+            app.set_busca_pagina(p);
         }
     }
     ui.add_space(24.0);

@@ -1,10 +1,9 @@
 # Roadmap de empacotamento — biblia-sagrada
 
-> **Status (issue #29): parcialmente entregue na branch `rust/final-seven`.**
-> A release `1.4.0` ainda não foi publicada; nenhuma tag ou GitHub Release foi
-> criada por este agente. Os artefatos abaixo são gerados pelo CI como
-> artefatos de workflow e/ou localmente, e devem ser anexados manualmente à
-> Release pelo coordenador (ver `docs/release.md`).
+> **Status atual:** app **1.4.3**; tag `1.4.3` e GitHub Release publicadas.
+> Pacotes Linux `.deb`, `.rpm`, `.src.rpm`, AppImage, Windows `.zip` e macOS
+> `.app/.dmg` são gerados por CI/scripts. CI faz upload de artefatos; a
+> publicação automática na GitHub Release ainda não é uma action (ver `docs/release.md`).
 
 ## Estado real por alvo
 
@@ -18,7 +17,7 @@
 | macOS | `.app` (em ZIP) e `.dmg` | **Implementado (1.4.0)** | job `macos` em `macos-latest` |
 
 Todos os jobs fazem upload com `actions/upload-artifact@v4`. Não há action de
-publicação automática: a publicação na GitHub Release continua manual.
+publicação automática: a publicação na GitHub Release ainda é manual.
 
 ## Linux
 
@@ -28,7 +27,7 @@ São configurados em `Cargo.toml` (`[package.metadata.deb]` e
 `[package.metadata.rpm]`), com spec em `.rpm/biblia-sagrada.spec`. O `.desktop`
 e os ícones 48/128/256 px e SVG são sincronizados entre `assets/` e `.rpm/`.
 O `.desktop` usa `Version=1.0` (versão da especificação Freedesktop.org) e
-registra a versão do aplicativo em `X-AppVersion=1.4.0`.
+registra a versão do aplicativo em `X-AppVersion` (atual `1.4.3`, sincronizada com `Cargo.toml`).
 
 ### AppImage
 
@@ -40,7 +39,7 @@ registra a versão do aplicativo em `X-AppVersion=1.4.0`.
    `AppRun` e `.DirIcon`.
 3. Baixa `appimagetool-x86_64.AppImage` da release **continuous** do
    AppImageKit e gera
-   `target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage`.
+   `target/appimage/biblia-sagrada-<versão>-x86_64.AppImage`.
 4. Se o FUSE não estiver disponível, executa o appimagetool (e o smoke test)
    com `--appimage-extract-and-run`; o AppImage final continua sendo um
    AppImage comum e funcionará normalmente em sistemas com FUSE.

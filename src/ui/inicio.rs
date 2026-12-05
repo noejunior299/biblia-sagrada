@@ -201,11 +201,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
     }
 
-    // TODO(#30): uma página completa de histórico — capítulos e versículos,
-    // busca, ordenação, remoção individual e limpeza com confirmação — fica
-    // para depois se não couber nesta rodada de UI. A Início mostra apenas o
-    // resumo acima, sem duplicar listas nem estados vazios.
-
     ui.add_space(28.0);
     titulo(ui, "Favoritos recentes", &p);
     if favoritos.is_empty() {
