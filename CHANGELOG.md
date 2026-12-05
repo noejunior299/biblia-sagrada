@@ -6,10 +6,12 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.4]
+
 ### Adicionado / Corrigido
 
 - Removido `TODO(#30)` obsoleto no Início; histórico completo já existe.
-- Reconciliado `CHANGELOG.md` e `docs/packaging-roadmap.md` com versão/tag `1.4.3`.
+- Reconciliado `CHANGELOG.md` e `docs/packaging-roadmap.md` com versão/tag.
 - Acessibilidade WCAG 4.1.3: `set_erro` / `announce_erro` anunciam erros como `Live::Assertive`.
 - Acessibilidade WCAG 1.4.11: `CONTRASTE_AA_NAO_TEXTO=3.0`, contraste `rule` ajustado e teste não-texto.
 - Busca #60 P2: UI expõe tamanho de página e botões **Página anterior / Próxima página**.
