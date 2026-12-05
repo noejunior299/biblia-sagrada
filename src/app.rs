@@ -2,7 +2,7 @@
 
 use crate::data::models::{
     BibliaError, Configuracoes, EscopoBusca, EstadoImportacao, FamiliaFonte, Paginacao,
-    ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_PADRAO,
+    ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_MAXIMO, LIMITE_BUSCA_PADRAO,
 };
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
@@ -537,7 +537,7 @@ impl BibliaApp {
                 self.set_status(format!("Backup automático em {}", caminho.display()))
             }
             Ok(None) => {}
-            Err(_) => self.set_status("Não foi possível criar o backup automático."),
+            Err(_) => self.set_erro("Não foi possível criar o backup automático."),
         }
     }
 
@@ -590,7 +590,7 @@ impl BibliaApp {
                 self.pos_importacao_backup = false;
                 self.pos_importacao_notificar = false;
                 self.erro_inicial = Some(mensagem_erro_banco(&erro));
-                self.set_status("Não foi possível concluir a importação da Bíblia.");
+                self.set_erro("Não foi possível concluir a importação da Bíblia.");
             }
         }
         // A janela permanece responsiva enquanto os lotes são importados.
@@ -757,7 +757,7 @@ impl BibliaApp {
                 false
             }
             Err(_) => {
-                self.set_status("Não foi possível consultar referências. Tente novamente.");
+                self.set_erro("Não foi possível consultar referências. Tente novamente.");
                 false
             }
         }
@@ -943,7 +943,7 @@ impl BibliaApp {
                 self.set_status(format!("Versículo {referencia} aberto"));
             }
             // Separamos "não existe" de "erro de banco" (#53): nunca mascarar.
-            Ok(None) => self.set_status("Não foi possível abrir este versículo."),
+            Ok(None) => self.set_erro("Não foi possível abrir este versículo."),
             Err(erro) => self.avisar_falha_dados("abrir este versículo", &erro),
         }
     }
@@ -974,6 +974,13 @@ impl BibliaApp {
         self.status = Some((msg, Instant::now()));
     }
 
+    /// Erro visível + anúncio **assertive** para leitores de tela (WCAG 4.1.3).
+    pub fn set_erro(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        crate::a11y::announce_com_nivel(&self.ctx, &msg, egui::accesskit::Live::Assertive);
+        self.status = Some((msg, Instant::now()));
+    }
+
     /// Página anterior da busca (#60); mínimo 1.
     pub fn busca_pagina_anterior(&mut self) {
         if self.busca_pagina > 1 {
@@ -998,7 +1005,8 @@ impl BibliaApp {
 
     /// Define limite de itens por página (#60); volta para a página 1.
     pub fn set_busca_limite(&mut self, limite: u32) {
-        self.busca_limite = limite;
+        // `0` = sem limite (#60); clampa ao máximo.
+        self.busca_limite = limite.min(LIMITE_BUSCA_MAXIMO);
         self.busca_pagina = 1;
         self.executar_busca();
     }
@@ -1014,6 +1022,11 @@ impl BibliaApp {
     /// visível (WCAG 4.1.3). `announce`/live region (#61).
     pub fn announce(&mut self, msg: impl AsRef<str>) {
         crate::a11y::announce(&self.ctx, msg.as_ref());
+    }
+
+    /// Anuncia erro como **assertive** sem alterar o `status` visível.
+    pub fn announce_erro(&mut self, msg: impl AsRef<str>) {
+        crate::a11y::announce_com_nivel(&self.ctx, msg.as_ref(), egui::accesskit::Live::Assertive);
     }
 
     /// Recarrega `favoritos`/`anotacoes` (#53).

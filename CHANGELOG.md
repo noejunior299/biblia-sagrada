@@ -6,21 +6,17 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
-## [1.4.3]
+### Adicionado / Corrigido
 
-### Corrigido — rolagem do versículo do dia
-
-- O versículo do dia abre uma página limpa (`Versículo do dia`), com o texto
-  em destaque, referência, ações de ler capítulo, copiar e favoritar.
-- A rolagem automática até o versículo acontece **uma única vez** ao navegar
-  (referência, busca, histórico). Depois disso o usuário rola livremente, sem
-  ser puxado de volta a cada quadro.
-- `Ir para referência` continua rolando até o versículo na página da Bíblia.
-
+- Removido `TODO(#30)` obsoleto no Início; histórico completo já existe.
+- Reconciliado `CHANGELOG.md` e `docs/packaging-roadmap.md` com versão/tag `1.4.3`.
+- Acessibilidade WCAG 4.1.3: `set_erro` / `announce_erro` anunciam erros como `Live::Assertive`.
+- Acessibilidade WCAG 1.4.11: `CONTRASTE_AA_NAO_TEXTO=3.0`, contraste `rule` ajustado e teste não-texto.
+- Busca #60 P2: UI expõe tamanho de página e botões **Página anterior / Próxima página**.
 
 ### #58 / #59 — Fase 1 (schema + API + testes); Fase 2 documentada
 
-Ver `docs/proposta-58-59.md`. Branch `agent/issue-58`. **`referencias_cruzadas` intocada.**
+Ver `docs/proposta-58-59.md`. Integrado em PRs mergeadas. **`referencias_cruzadas` intocada.**
 
 - **Schema `PRAGMA user_version` 1 → 2** (`VERSAO_SCHEMA`): migração
   `migrar_v1_para_v2` idempotente e testada.
@@ -40,6 +36,18 @@ Ver `docs/proposta-58-59.md`. Branch `agent/issue-58`. **`referencias_cruzadas` 
 - **`VERSAO_EXPORTACAO` 1 → 2**: export inclui `cor`/`tags` (#58) e
   `planos_leitura` + `progresso` (#59); import retrocompatível com v1;
   `.ics` e Fase 2 (UI etc.) documentados, não implementados.
+
+## [1.4.3]
+
+### Corrigido — rolagem do versículo do dia
+
+- O versículo do dia abre uma página limpa (`Versículo do dia`), com o texto
+  em destaque, referência, ações de ler capítulo, copiar e favoritar.
+- A rolagem automática até o versículo acontece **uma única vez** ao navegar
+  (referência, busca, histórico). Depois disso o usuário rola livremente, sem
+  ser puxado de volta a cada quadro.
+- `Ir para referência` continua rolando até o versículo na página da Bíblia.
+
 
 ## [1.4.0] — 2026-12-01 (em integração, próxima release)
 

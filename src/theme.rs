@@ -36,7 +36,7 @@ pub fn palette(tema: Tema) -> Palette {
             surface: rgb(0xFB, 0xF9, 0xF4),
             ink: rgb(0x1C, 0x19, 0x17),
             ink_soft: rgb(0x6B, 0x62, 0x56),
-            rule: rgb(0xD9, 0xD1, 0xC3),
+            rule: rgb(0x8A, 0x7E, 0x6B),
             // #61 WCAG AA: ouro escurecido para contraste ≥4.5 sobre `paper`.
             gold: rgb(0x7A, 0x5A, 0x28),
             gold_wash: rgb(0xEF, 0xE7, 0xD5),
@@ -48,7 +48,7 @@ pub fn palette(tema: Tema) -> Palette {
             surface: rgb(0x24, 0x1C, 0x18),
             ink: rgb(0xF1, 0xEA, 0xDF),
             ink_soft: rgb(0xB3, 0xA6, 0x97),
-            rule: rgb(0x38, 0x2C, 0x25),
+            rule: rgb(0x7E, 0x66, 0x57),
             gold: rgb(0xD4, 0xAF, 0x6A),
             gold_wash: rgb(0x3A, 0x2F, 0x21),
             wine: rgb(0xC9, 0x6C, 0x6C),
@@ -300,7 +300,7 @@ pub fn apply(
 #[cfg(test)]
 mod testes_contraste {
     use super::*;
-    use crate::a11y::{contrast_ratio, CONTRASTE_AA_TEXTO};
+    use crate::a11y::{contrast_ratio, CONTRASTE_AA_NAO_TEXTO, CONTRASTE_AA_TEXTO};
     use crate::data::models::Tema;
 
     /// Cores de texto sobre fundos devem cumprir WCAG AA (≥4.5:1).
@@ -333,6 +333,28 @@ mod testes_contraste {
     #[test]
     fn contraste_wcag_aa_escuro() {
         verifica_paleta(Tema::Escuro);
+    }
+
+    /// Elementos não-texto (`rule`, `gold`, `wine`, `moss`) sobre fundos ≥3:1.
+    #[test]
+    fn contraste_nao_texto_wcag_aa() {
+        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste] {
+            let p = palette(tema);
+            let elementos = [
+                ("rule", p.rule),
+                ("gold", p.gold),
+                ("wine", p.wine),
+                ("moss", p.moss),
+            ];
+            let fundos = [("paper", p.paper), ("surface", p.surface)];
+            for (nome_e, cor_e) in elementos {
+                for (nome_f, cor_f) in fundos {
+                    let razao = contrast_ratio(cor_e, cor_f);
+                    assert!(razao >= CONTRASTE_AA_NAO_TEXTO,
+                        "WCAG 1.4.11 falhou ({tema:?}): {nome_e} sobre {nome_f} = {razao:.2} < {CONTRASTE_AA_NAO_TEXTO}");
+                }
+            }
+        }
     }
 
     #[test]
