@@ -85,6 +85,21 @@ AppImage: `scripts/make-appimage.sh`. Windows (.zip) e macOS (.app/.dmg) são ge
 
 Repositório APT assinado no GitHub Pages (`sudo apt install biblia-sagrada`): [`docs/apt-repo.md`](./docs/apt-repo.md).
 
+```bash
+sudo install -d -m 0755 /usr/share/keyrings
+
+sudo curl -fsSL https://noejunior299.github.io/biblia-sagrada/apt/biblia-sagrada.gpg \
+  -o /usr/share/keyrings/biblia-sagrada.gpg
+
+echo "deb [signed-by=/usr/share/keyrings/biblia-sagrada.gpg] https://noejunior299.github.io/biblia-sagrada/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/biblia-sagrada.list
+
+sudo apt update
+sudo apt install biblia-sagrada
+```
+
+Atualizar: `sudo apt update && sudo apt upgrade`.
+
 O passo a passo completo, incluindo a versão da release e os comandos de publicação, está em [`docs/release.md`](./docs/release.md).
 
 ### Capturas de tela
