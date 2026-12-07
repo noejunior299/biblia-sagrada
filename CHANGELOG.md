@@ -6,6 +6,18 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.5]
+
+### Adicionado
+
+- Sobre: criador **Noé Júnior Dombaxi Idagi**, foto de perfil, LinkedIn
+  (`linkedin.com/in/noejunior299`), link do repositório e texto de código
+  aberto (MIT), aberto a contribuições de qualquer pessoa.
+
+### Corrigido
+
+- `.deb` com dependências compatíveis com Ubuntu 24.04/Noble.
+
 ## [1.4.4]
 
 ### Adicionado / Corrigido
