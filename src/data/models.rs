@@ -14,7 +14,7 @@ pub const VERSAO_EXPORTACAO: u32 = 2;
 ///
 /// Versão 1: schema original. Versão 2 (issues #58/#59): `favoritos.cor`,
 /// `tags`, `favorito_tags`, `planos_leitura`, `plano_itens`, `plano_progresso`.
-pub const VERSAO_SCHEMA: i32 = 2;
+pub const VERSAO_SCHEMA: i32 = 3;
 
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

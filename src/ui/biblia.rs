@@ -37,6 +37,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let pode_voltar = anterior.is_some();
     let pode_avancar = seguinte.is_some();
     let mut acao: Option<BibliaAcao> = None;
+    // #90: marcação de capítulo lido aplicada após os borrows.
+    let mut marcar_lido: Option<bool> = None;
     let mut abrir_seletor = false;
 
     // Barra de referência única. Rótulos textuais: os glifos de seta não são
@@ -262,6 +264,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.separator();
                 ui.add_space(10.0);
                 navegacao_inferior(ui, &p, anterior.as_ref(), seguinte.as_ref(), &mut acao);
+
+                // #90: fim da página — registrar leitura do capítulo.
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let mut lido = app.capitulo_lido;
+                    if ui.checkbox(&mut lido, "Capítulo lido").changed() {
+                        marcar_lido = Some(lido);
+                    }
+                    if lido {
+                        ui.label(
+                            egui::RichText::new("sincronizado com os planos de leitura")
+                                .size(11.0)
+                                .color(p.ink_soft),
+                        );
+                    }
+                });
             },
         );
         // Rolagem automática só uma vez; depois o usuário rola livremente.
@@ -273,6 +291,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     if abrir_seletor {
         app.seletor_livros = true;
         app.set_status("Escolha um livro e um capítulo.");
+    }
+    if let Some(lido) = marcar_lido {
+        app.definir_capitulo_lido(lido);
     }
     match acao {
         Some(BibliaAcao::IrPara(id, cap)) => app.ir_para(id, cap, None),

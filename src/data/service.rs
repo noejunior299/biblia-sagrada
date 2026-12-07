@@ -447,8 +447,13 @@ impl SqliteBibliaService {
 
         let versao: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if versao < VERSAO_SCHEMA {
-            // Migração v1 → v2 (#58/#59); v1 → v1 era só `user_version = 1`.
-            migrar_v1_para_v2(&conn)?;
+            // Migrações aditivas e idempotentes (#58/#59, #90).
+            if versao < 2 {
+                migrar_v1_para_v2(&conn)?;
+            }
+            if versao < 3 {
+                migrar_v2_para_v3(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
         // Planos embutidos offline (#59): idempotente; precisa de `livros`.
@@ -1264,14 +1269,70 @@ impl SqliteBibliaService {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![plano_id, dia, livro_id, capitulo, agora_iso_local()],
             )?;
+            // #90: concluir no plano também marca o capítulo como lido.
+            self.conn.execute(
+                "INSERT OR IGNORE INTO capitulos_lidos (livro_id, capitulo) VALUES (?1, ?2)",
+                params![livro_id, capitulo],
+            )?;
         } else {
             self.conn.execute(
                 "DELETE FROM plano_progresso WHERE plano_id = ?1 AND dia = ?2 \
                  AND livro_id = ?3 AND capitulo = ?4",
                 params![plano_id, dia, livro_id, capitulo],
             )?;
+            // #90: só desmarca o capítulo se não restar progresso dele em outro plano.
+            let restantes: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM plano_progresso WHERE livro_id = ?1 AND capitulo = ?2",
+                params![livro_id, capitulo],
+                |r| r.get(0),
+            )?;
+            if restantes == 0 {
+                self.conn.execute(
+                    "DELETE FROM capitulos_lidos WHERE livro_id = ?1 AND capitulo = ?2",
+                    params![livro_id, capitulo],
+                )?;
+            }
         }
         Ok(())
+    }
+
+    /// `true` se o capítulo foi marcado como lido (#90).
+    pub fn capitulo_lido(&self, livro_id: i64, capitulo: i32) -> Result<bool> {
+        let existe: i64 = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM capitulos_lidos WHERE livro_id = ?1 AND capitulo = ?2)",
+            params![livro_id, capitulo],
+            |r| r.get(0),
+        )?;
+        Ok(existe != 0)
+    }
+
+    /// Marca/desmarca um capítulo como lido e sincroniza o progresso dos planos (#90).
+    ///
+    /// Marcar conclui todos os itens de plano do capítulo; desmarcar remove
+    /// esses itens. Retorna quantos itens de plano foram alterados.
+    pub fn marcar_capitulo_lido(&self, livro_id: i64, capitulo: i32, lido: bool) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let alterados = if lido {
+            tx.execute(
+                "INSERT OR IGNORE INTO capitulos_lidos (livro_id, capitulo) VALUES (?1, ?2)",
+                params![livro_id, capitulo],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO plano_progresso                  (plano_id, dia, livro_id, capitulo, concluido_em)                  SELECT plano_id, dia, livro_id, capitulo, ?3 FROM plano_itens                  WHERE livro_id = ?1 AND capitulo = ?2",
+                params![livro_id, capitulo, agora_iso_local()],
+            )?
+        } else {
+            tx.execute(
+                "DELETE FROM capitulos_lidos WHERE livro_id = ?1 AND capitulo = ?2",
+                params![livro_id, capitulo],
+            )?;
+            tx.execute(
+                "DELETE FROM plano_progresso WHERE livro_id = ?1 AND capitulo = ?2",
+                params![livro_id, capitulo],
+            )?
+        };
+        tx.commit()?;
+        Ok(alterados)
     }
 
     /// `progresso` (issue #59): %, dias concluídos, streak, etc.
@@ -4080,6 +4141,7 @@ mod testes {
             "planos_leitura",
             "plano_itens",
             "plano_progresso",
+            "capitulos_lidos",
         ] {
             let n: i64 = s
                 .conn
@@ -4427,6 +4489,51 @@ mod testes {
         assert!(destino.plano_por_slug("biblia-1-ano").unwrap().is_some());
         remover_temp(&caminho);
     }
+
+    #[test]
+    fn capitulo_lido_sincroniza_planos() {
+        let s = SqliteBibliaService::open_in_memory().unwrap();
+        let plano = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
+        let item = s.plano_itens(plano.id, Some(1)).unwrap().remove(0);
+        let antes = s.progresso(plano.id).unwrap().itens_concluidos;
+        // O mesmo capítulo pode aparecer em mais de um plano; `alterados`
+        // conta todos, então comparamos com a fatia deste plano.
+        let no_plano = s
+            .plano_itens(plano.id, None)
+            .unwrap()
+            .iter()
+            .filter(|i| i.livro_id == item.livro_id && i.capitulo == item.capitulo)
+            .count() as i64;
+
+        let alterados = s
+            .marcar_capitulo_lido(item.livro_id, item.capitulo, true)
+            .unwrap();
+        assert!(alterados >= no_plano as usize);
+        assert!(s.capitulo_lido(item.livro_id, item.capitulo).unwrap());
+        let depois = s.progresso(plano.id).unwrap().itens_concluidos;
+        assert_eq!(depois, antes + no_plano);
+
+        let removidos = s
+            .marcar_capitulo_lido(item.livro_id, item.capitulo, false)
+            .unwrap();
+        assert_eq!(removidos, alterados);
+        assert!(!s.capitulo_lido(item.livro_id, item.capitulo).unwrap());
+        assert_eq!(s.progresso(plano.id).unwrap().itens_concluidos, antes);
+    }
+
+    #[test]
+    fn marcar_concluido_marca_capitulo_lido() {
+        let s = SqliteBibliaService::open_in_memory().unwrap();
+        // Plano custom evita sobreposição com os embutidos.
+        let plano = s.criar_plano("Teste", None).unwrap();
+        s.adicionar_plano_item(plano, 1, 1, 1).unwrap();
+
+        s.marcar_concluido(plano, 1, 1, 1, true).unwrap();
+        assert!(s.capitulo_lido(1, 1).unwrap());
+
+        s.marcar_concluido(plano, 1, 1, 1, false).unwrap();
+        assert!(!s.capitulo_lido(1, 1).unwrap());
+    }
 }
 
 // ---- helpers de #58/#59 (merge final-round) ----
@@ -4511,6 +4618,21 @@ fn migrar_v1_para_v2(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE favoritos ADD COLUMN cor TEXT;")?;
     }
     conn.execute_batch(SCHEMA_V2_SQL)?;
+    Ok(())
+}
+
+/// Schema v3 (#90): capítulos marcados como lidos pelo usuário.
+const SCHEMA_V3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS capitulos_lidos (
+    livro_id INTEGER NOT NULL REFERENCES livros(id) ON DELETE CASCADE,
+    capitulo INTEGER NOT NULL,
+    lido_em DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (livro_id, capitulo)
+);
+"#;
+
+fn migrar_v2_para_v3(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_V3_SQL)?;
     Ok(())
 }
 
