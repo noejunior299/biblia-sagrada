@@ -5,16 +5,16 @@ Codename: stable
 Architectures: amd64
 Components: main
 Description: Repositório APT do app Bíblia Sagrada
-Date: Sat, 05 Dec 2026 12:58:30 +0000
+Date: Mon, 07 Dec 2026 00:57:15 +0000
 MD5Sum:
- 165ae88f23e983d1896b8e42b1c407a9              907 main/binary-amd64/Packages
- e05d27c9fd13292282ec217bfdb64c26              597 main/binary-amd64/Packages.gz
+ 47685f948b102341916e1f5e5e598535              907 main/binary-amd64/Packages
+ f58aea07c7cb762a75dca75b336a5fe3              597 main/binary-amd64/Packages.gz
 SHA1:
- e05dc3796e76b1b692371ecb771e36eb9f0ab287              907 main/binary-amd64/Packages
- b0b5bcb4289cdce4b8dd09788e73937a4d9f4fff              597 main/binary-amd64/Packages.gz
+ 31eedfeb7b6c9c7b9e11ea0268c2aee139abaa84              907 main/binary-amd64/Packages
+ 758e4e532b14d77453c86f29bef259f2e0e3f324              597 main/binary-amd64/Packages.gz
 SHA256:
- 5cb1e6304909f50faa4c0bedff61979962f58fa56ce757d77073e287c4e6f974              907 main/binary-amd64/Packages
- b1159e4921910611c092749caddb3a2498eacdca81c285e0787d984bda2a0748              597 main/binary-amd64/Packages.gz
+ c648737bd39a4ac08a33afc1b3a702d6fba1f2f61fc191e886ba841cdb8a0cc5              907 main/binary-amd64/Packages
+ 22fa5add2dc43d1e5d6909c4350f0703ccb8469c603d8722f4c3aa8264b83cc3              597 main/binary-amd64/Packages.gz
 SHA512:
- 52872bcb4752f76a3a60a5939f276895689f673cf61317fcfb66e0aa1d12342c1ab3b4da2e98744c715cceddba5accc615cd604414320fc0f22a4131d2df34f1              907 main/binary-amd64/Packages
- 29356e355ad6986da38941acbdea31fdea33b9a3313cec76df5035e26adbd61e9d3e729d0570e118846803d1c885cd04ae8d3a25756735e98d5ce8e85062cff5              597 main/binary-amd64/Packages.gz
+ aacde4f85199b60d032a76e7887ed7d94b043149cfd4fa309eb14f613b2ff6e6a61e1f5262885545c03842c06d3a9a4e91511bc9ac690c539e9f481c9f231132              907 main/binary-amd64/Packages
+ 14c54346925fa3511c15c4c6908bd29c8bd4b73e993a33c5e901885e84e6bec8827e3d165d47b9a990b7025c17dd7bb22610a56ab8696f8e8380a8d3ca4fd82e              597 main/binary-amd64/Packages.gz
