@@ -140,15 +140,31 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             // operável por teclado, com rótulo acessível e
                             // `widget_info`. Enter/Espaço seleciona.
                             let numero = v.numero;
-                            let resp = ui.selectable_label(
-                                selecionado,
-                                egui::RichText::new(&v.texto)
-                                    .font(egui::FontId::new(
-                                        tamanho,
-                                        egui::FontFamily::Name(theme::ESCRITURA.into()),
-                                    ))
-                                    .color(p.ink),
-                            );
+                            // #81: fundo suave com a cor do marcador do
+                            // favorito, se houver; sem marcador nada muda.
+                            let marcador = app
+                                .favoritos
+                                .iter()
+                                .find(|f| f.versiculo_id == v.id)
+                                .and_then(|f| f.cor.as_deref())
+                                .and_then(theme::cor_marcador);
+                            let mut texto_versiculo = egui::RichText::new(&v.texto)
+                                .font(egui::FontId::new(
+                                    tamanho,
+                                    egui::FontFamily::Name(theme::ESCRITURA.into()),
+                                ))
+                                .color(p.ink);
+                            if let Some(cor) = marcador {
+                                texto_versiculo = texto_versiculo.background_color(
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        cor.r(),
+                                        cor.g(),
+                                        cor.b(),
+                                        40,
+                                    ),
+                                );
+                            }
+                            let resp = ui.selectable_label(selecionado, texto_versiculo);
                             let referencia = format!("Versículo {numero}: {}", v.texto);
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
                             // Rola até o versículo só quando a navegação pediu

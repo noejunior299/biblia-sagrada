@@ -1,0 +1,265 @@
+//! Planos de leitura (#59 Fase 2): lista, progresso, checklist do dia.
+//!
+//! Toda a mutação de dados passa por métodos de `BibliaApp`; esta tela só
+//! coleta ações e evita emprestar `app` enquanto desenha.
+
+use eframe::egui;
+
+use crate::app::BibliaApp;
+use crate::theme::{self, ALVO_MINIMO};
+
+enum Acao {
+    Selecionar(i64),
+    Iniciar,
+    Reiniciar,
+    DiaAnterior,
+    ProximoDia,
+    Marcar {
+        dia: i32,
+        livro_id: i64,
+        capitulo: i32,
+        concluido: bool,
+    },
+    Ler(i64, i32),
+}
+
+pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
+    if !app.ui.plano_carregado {
+        app.recarregar_planos();
+    }
+    let p = theme::palette(app.tema_efetivo());
+
+    ui.add_space(24.0);
+    ui.label(
+        egui::RichText::new("Planos de leitura")
+            .size(24.0)
+            .strong()
+            .color(p.ink),
+    );
+    ui.label(
+        egui::RichText::new("Leve a Bíblia inteira em etapas, um dia de cada vez.")
+            .size(13.0)
+            .color(p.ink_soft),
+    );
+    ui.add_space(18.0);
+
+    if app.ui.planos.is_empty() {
+        ui.label(
+            egui::RichText::new("Nenhum plano disponível no momento.")
+                .size(13.0)
+                .color(p.ink_soft),
+        );
+        ui.add_space(24.0);
+        return;
+    }
+
+    let mut acao: Option<Acao> = None;
+    let planos = app.ui.planos.clone();
+    let selecionado = app.ui.plano_sel;
+    let detalhe = selecionado
+        .and_then(|id| planos.iter().find(|p| p.id == id))
+        .cloned();
+    let dia = app.ui.plano_dia.clone();
+    let progresso = app.ui.plano_progresso.clone();
+    let dia_visivel = app.ui.plano_dia_visivel;
+    let confirmar_reinicio = app.ui.plano_confirmar_reinicio;
+
+    ui.horizontal_top(|ui| {
+        // Lista de planos.
+        ui.vertical(|ui| {
+            ui.set_width(250.0);
+            ui.label(
+                egui::RichText::new("Planos")
+                    .size(13.0)
+                    .strong()
+                    .color(p.ink_soft),
+            );
+            ui.add_space(8.0);
+            for plano in &planos {
+                let ativo = Some(plano.id) == selecionado;
+                let sufixo = if plano.embutido { "" } else { " · custom" };
+                let rotulo = format!("{}{}", plano.nome, sufixo);
+                if ui
+                    .add_sized(
+                        [ui.available_width(), ALVO_MINIMO],
+                        egui::SelectableLabel::new(ativo, rotulo),
+                    )
+                    .clicked()
+                {
+                    acao = Some(Acao::Selecionar(plano.id));
+                }
+                ui.add_space(2.0);
+            }
+        });
+
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(16.0);
+
+        // Detalhe do plano selecionado.
+        ui.vertical(|ui| {
+            let Some(plano) = detalhe else {
+                ui.label("Selecione um plano.");
+                return;
+            };
+
+            ui.label(
+                egui::RichText::new(&plano.nome)
+                    .size(20.0)
+                    .strong()
+                    .color(p.ink),
+            );
+            if let Some(descricao) = &plano.descricao {
+                ui.label(egui::RichText::new(descricao).size(13.0).color(p.ink_soft));
+            }
+            ui.add_space(10.0);
+
+            if let Some(prog) = &progresso {
+                ui.add(
+                    egui::ProgressBar::new((prog.percentual / 100.0) as f32).text(format!(
+                        "{:.0}% · {} de {} capítulos",
+                        prog.percentual, prog.itens_concluidos, prog.total_itens
+                    )),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Dia {} de {} · {} dias concluídos · sequência de {} dia(s)",
+                        prog.dia_atual, prog.total_dias, prog.dias_concluidos, prog.streak
+                    ))
+                    .size(12.0)
+                    .color(p.ink_soft),
+                );
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                let min = egui::vec2(ALVO_MINIMO, ALVO_MINIMO);
+                if plano.inicio.is_none() {
+                    if ui
+                        .add(egui::Button::new("Iniciar plano").min_size(min))
+                        .clicked()
+                    {
+                        acao = Some(Acao::Iniciar);
+                    }
+                } else {
+                    let rotulo = if confirmar_reinicio {
+                        "Confirmar reinício"
+                    } else {
+                        "Reiniciar plano"
+                    };
+                    if ui.add(egui::Button::new(rotulo).min_size(min)).clicked() {
+                        acao = Some(Acao::Reiniciar);
+                    }
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            let total_dias = plano.total_dias.max(1);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(dia_visivel > 1, egui::Button::new("Dia anterior"))
+                    .clicked()
+                {
+                    acao = Some(Acao::DiaAnterior);
+                }
+                ui.label(
+                    egui::RichText::new(format!("Dia {dia_visivel} de {total_dias}"))
+                        .size(13.0)
+                        .strong()
+                        .color(p.ink),
+                );
+                if ui
+                    .add_enabled(dia_visivel < total_dias, egui::Button::new("Próximo dia"))
+                    .clicked()
+                {
+                    acao = Some(Acao::ProximoDia);
+                }
+            });
+            ui.add_space(8.0);
+
+            match &dia {
+                Some(d) if !d.itens.is_empty() => {
+                    for item in &d.itens {
+                        ui.horizontal(|ui| {
+                            let rotulo = if item.concluido {
+                                "Desmarcar"
+                            } else {
+                                "Concluir"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(rotulo)
+                                        .min_size(egui::vec2(ALVO_MINIMO.max(84.0), ALVO_MINIMO)),
+                                )
+                                .clicked()
+                            {
+                                acao = Some(Acao::Marcar {
+                                    dia: item.dia,
+                                    livro_id: item.livro_id,
+                                    capitulo: item.capitulo,
+                                    concluido: !item.concluido,
+                                });
+                            }
+                            let estado = if item.concluido { " · concluído" } else { "" };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} {}{}",
+                                    item.livro_nome, item.capitulo, estado
+                                ))
+                                .size(13.0)
+                                .color(p.ink),
+                            );
+                            if ui.button("Ler").clicked() {
+                                acao = Some(Acao::Ler(item.livro_id, item.capitulo));
+                            }
+                        });
+                        ui.add_space(2.0);
+                    }
+                }
+                Some(_) => {
+                    ui.label(
+                        egui::RichText::new("Nenhum capítulo neste dia.")
+                            .size(13.0)
+                            .color(p.ink_soft),
+                    );
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("Não foi possível carregar este dia.")
+                            .size(13.0)
+                            .color(p.ink_soft),
+                    );
+                }
+            }
+        });
+    });
+
+    ui.add_space(24.0);
+
+    // Aplica a ação depois de liberar os empréstimos de `app`.
+    match acao {
+        Some(Acao::Selecionar(id)) => app.selecionar_plano(id),
+        Some(Acao::Iniciar) => app.iniciar_plano_selecionado(),
+        Some(Acao::Reiniciar) => {
+            if confirmar_reinicio {
+                app.reiniciar_plano_selecionado();
+            } else {
+                app.ui.plano_confirmar_reinicio = true;
+            }
+        }
+        Some(Acao::DiaAnterior) => app.plano_dia_anterior(),
+        Some(Acao::ProximoDia) => app.plano_proximo_dia(),
+        Some(Acao::Marcar {
+            dia,
+            livro_id,
+            capitulo,
+            concluido,
+        }) => app.marcar_item_plano(dia, livro_id, capitulo, concluido),
+        Some(Acao::Ler(livro_id, capitulo)) => app.ir_para(livro_id, capitulo, None),
+        None => {}
+    }
+}

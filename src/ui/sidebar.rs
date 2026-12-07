@@ -51,6 +51,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ("Bíblia", Pagina::Biblia),
         ("Buscar", Pagina::Busca),
         ("Favoritos", Pagina::Favoritos),
+        ("Planos", Pagina::Planos),
         ("Anotações", Pagina::Anotacoes),
         ("Histórico", Pagina::Historico),
         ("Configurações", Pagina::Configuracoes),
