@@ -313,3 +313,21 @@ fn sobre_com_avatar_e_links_desenha() {
     app.sobre = true;
     desenhar_overlays(&ctx, &mut app);
 }
+
+/// #90: marcar/desmarcar o capítulo aberto sincroniza o banco e desenha.
+#[test]
+fn biblia_marca_capitulo_lido() {
+    let (ctx, mut app) = app_de_teste();
+    let livro_id = app.livros[app.livro_idx].id;
+    app.carregar_capitulo().expect("carregar capítulo");
+    assert!(!app.capitulo_lido);
+    app.definir_capitulo_lido(true);
+    assert!(app.capitulo_lido);
+    assert!(app
+        .db
+        .capitulo_lido(livro_id, app.capitulo)
+        .expect("estado no banco"));
+    desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+    app.definir_capitulo_lido(false);
+    assert!(!app.capitulo_lido);
+}

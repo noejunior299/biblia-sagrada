@@ -277,6 +277,8 @@ pub struct BibliaApp {
     pub capitulo: i32,
     pub versiculo_sel: Option<i32>,
     pub versiculos: Vec<crate::data::models::Versiculo>,
+    /// Capítulo aberto marcado como lido (#90); sincroniza com os planos.
+    pub capitulo_lido: bool,
     pub favoritos_ids: Vec<i64>,
     pub busca_termo: String,
     pub busca_resultados: Vec<ResultadoBusca>,
@@ -421,6 +423,7 @@ impl BibliaApp {
             capitulo: 1,
             versiculo_sel: None,
             versiculos: Vec::new(),
+            capitulo_lido: false,
             favoritos_ids: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
@@ -532,6 +535,10 @@ impl BibliaApp {
                 app.busca_termo =
                     std::env::var("BIBLIA_DEMO_TERM").unwrap_or_else(|_| "Deus".to_owned());
                 app.executar_busca();
+            }
+            // Abre uma referência específica (ex.: "Sl 117") para capturas.
+            if let Ok(referencia) = std::env::var("BIBLIA_DEMO_REFERENCIA") {
+                app.abrir_referencia(&referencia);
             }
         }
 
@@ -761,6 +768,13 @@ impl BibliaApp {
             Err(erro) => self.avisar_falha_dados("buscar plano de exemplo", &erro),
         }
 
+        // #90: capítulo de exemplo marcado como lido (sincroniza com planos).
+        if let Some(salmos) = self.livros.iter().find(|l| l.abreviacao == "Sl") {
+            if let Err(erro) = self.db.marcar_capitulo_lido(salmos.id, 117, true) {
+                self.avisar_falha_dados("semear capítulo lido", &erro);
+            }
+        }
+
         self.recarregar_colecoes_avisando();
     }
 
@@ -912,6 +926,7 @@ impl BibliaApp {
             }
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        self.capitulo_lido = self.db.capitulo_lido(livro.id, self.capitulo)?;
         // Capítulo novo: fecha o painel de referências cruzadas (#57).
         self.referencias_cruzadas_versiculo = None;
         self.referencias_cruzadas.clear();
@@ -1257,6 +1272,13 @@ impl BibliaApp {
             Ok(()) => {
                 self.recarregar_plano_dia(plano_id);
                 self.recarregar_progresso_plano(plano_id);
+                // #90: se o capítulo aberto é este, reflete o estado do banco.
+                if self.livro_atual().map(|l| l.id) == Some(livro_id) && self.capitulo == capitulo {
+                    match self.db.capitulo_lido(livro_id, capitulo) {
+                        Ok(lido) => self.capitulo_lido = lido,
+                        Err(erro) => self.avisar_falha_dados("ler o estado do capítulo", &erro),
+                    }
+                }
             }
             Err(erro) => self.avisar_falha_dados("marcar o capítulo do plano", &erro),
         }
@@ -1291,6 +1313,35 @@ impl BibliaApp {
                 self.recarregar_planos();
             }
             Err(erro) => self.avisar_falha_dados("reiniciar o plano", &erro),
+        }
+    }
+
+    /// Marca/desmarca o capítulo aberto como lido e sincroniza os planos (#90).
+    pub fn definir_capitulo_lido(&mut self, lido: bool) {
+        let Some(livro) = self.livro_atual().cloned() else {
+            return;
+        };
+        match self.db.marcar_capitulo_lido(livro.id, self.capitulo, lido) {
+            Ok(sincronizados) => {
+                self.capitulo_lido = lido;
+                let referencia = format!("{} {}", livro.nome, self.capitulo);
+                if sincronizados > 0 {
+                    self.set_status(format!(
+                        "{referencia}: {sincronizados} item(ns) do plano sincronizado(s)"
+                    ));
+                } else if lido {
+                    self.set_status(format!("{referencia}: capítulo marcado como lido"));
+                } else {
+                    self.set_status(format!("{referencia}: capítulo desmarcado"));
+                }
+                if self.pagina == Pagina::Planos {
+                    if let Some(plano_id) = self.ui.plano_sel {
+                        self.recarregar_plano_dia(plano_id);
+                        self.recarregar_progresso_plano(plano_id);
+                    }
+                }
+            }
+            Err(erro) => self.avisar_falha_dados("marcar o capítulo como lido", &erro),
         }
     }
 
@@ -2238,6 +2289,7 @@ impl BibliaApp {
             capitulo: 1,
             versiculo_sel: None,
             versiculos: Vec::new(),
+            capitulo_lido: false,
             favoritos_ids: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
