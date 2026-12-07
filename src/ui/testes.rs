@@ -305,3 +305,11 @@ fn planos_progresso_e_checklist() {
     app.plano_dia_anterior();
     desenhar(&ctx, &mut app, crate::ui::planos::ui);
 }
+
+/// #86: o modal Sobre desenha o avatar embutido e os links sem pânico.
+#[test]
+fn sobre_com_avatar_e_links_desenha() {
+    let (ctx, mut app) = app_de_teste();
+    app.sobre = true;
+    desenhar_overlays(&ctx, &mut app);
+}
