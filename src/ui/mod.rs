@@ -3,6 +3,8 @@
 //! Cada página recebe o `Ui` do `CentralPanel`; os overlays recebem o `Context`.
 //! Cores e fontes vêm sempre de `crate::theme`.
 
+use crate::data::models::{PlanoDia, PlanoLeitura, Progresso};
+
 /// Estado de UI que antes vivia em `thread_local!` (#55).
 ///
 /// Toda a mutação acontece no `BibliaApp`, que é o único estado global da app:
@@ -23,6 +25,29 @@ pub struct EstadoUi {
     // ---- Favoritos ----
     /// 0 = mais recentes, 1 = referência.
     pub favoritos_ordem: u8,
+    // ---- Favoritos: marcadores e tags (#58) ----
+    /// Filtro de cor: `None` = todas, `Some("sem-cor")` = sem marcador.
+    pub favoritos_cor: Option<String>,
+    /// Filtro de tag (case-insensitive); `None` = todas.
+    pub favoritos_tag: Option<String>,
+    /// Catálogo de tags conhecidas, recarregado com as coleções.
+    pub tags_disponiveis: Vec<String>,
+    /// `versiculo_id` com o campo de nova tag aberto.
+    pub favorito_tag_edicao: Option<i64>,
+    /// Texto do campo de nova tag.
+    pub favorito_tag_nova: String,
+    // ---- Planos de leitura (#59) ----
+    pub planos: Vec<PlanoLeitura>,
+    pub plano_sel: Option<i64>,
+    /// Dia visível no detalhe do plano.
+    pub plano_dia: Option<PlanoDia>,
+    pub plano_progresso: Option<Progresso>,
+    /// Dia navegado (1-based); não é necessariamente o “hoje”.
+    pub plano_dia_visivel: i32,
+    /// Lista carregada ao menos uma vez.
+    pub plano_carregado: bool,
+    /// Confirmação em dois cliques do reinício.
+    pub plano_confirmar_reinicio: bool,
     // ---- Seletor de livros ----
     pub seletor_termo: String,
     pub seletor_livro: Option<i64>,
@@ -52,6 +77,18 @@ impl Default for EstadoUi {
             historico_confirmar_limpeza: false,
             anotacoes_ordem: 0,
             favoritos_ordem: 0,
+            favoritos_cor: None,
+            favoritos_tag: None,
+            tags_disponiveis: Vec::new(),
+            favorito_tag_edicao: None,
+            favorito_tag_nova: String::new(),
+            planos: Vec::new(),
+            plano_sel: None,
+            plano_dia: None,
+            plano_progresso: None,
+            plano_dia_visivel: 1,
+            plano_carregado: false,
+            plano_confirmar_reinicio: false,
             seletor_termo: String::new(),
             seletor_livro: None,
             seletor_foco: true,
@@ -74,6 +111,7 @@ pub mod favoritos;
 pub mod historico;
 pub mod inicio;
 pub mod overlays;
+pub mod planos;
 pub mod referencias;
 pub mod sidebar;
 pub mod versiculo_dia;

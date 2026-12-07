@@ -29,6 +29,31 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Cores de marcador de favorito (#58): `(slug persistido, rótulo, cor)`.
+pub const CORES_MARCADOR: [(&str, &str, Color32); 5] = [
+    ("ouro", "Ouro", rgb(0xB8, 0x8A, 0x2E)),
+    ("vinho", "Vinho", rgb(0x8A, 0x35, 0x35)),
+    ("oliva", "Oliva", rgb(0x3F, 0x6B, 0x4A)),
+    ("azul", "Azul", rgb(0x2F, 0x5A, 0x8A)),
+    ("grafite", "Grafite", rgb(0x5A, 0x55, 0x50)),
+];
+
+/// Cor de exibição de um marcador pelo slug persistido; `None` se desconhecida.
+pub fn cor_marcador(slug: &str) -> Option<Color32> {
+    CORES_MARCADOR
+        .iter()
+        .find(|(s, _, _)| *s == slug)
+        .map(|(_, _, c)| *c)
+}
+
+/// Rótulo em pt-BR de um marcador pelo slug persistido.
+pub fn rotulo_marcador(slug: &str) -> Option<&'static str> {
+    CORES_MARCADOR
+        .iter()
+        .find(|(s, _, _)| *s == slug)
+        .map(|(_, r, _)| *r)
+}
+
 pub fn palette(tema: Tema) -> Palette {
     match tema {
         Tema::Claro => Palette {

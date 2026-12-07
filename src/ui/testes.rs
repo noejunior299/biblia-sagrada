@@ -39,10 +39,12 @@ fn desenhar_overlays(ctx: &egui::Context, app: &mut BibliaApp) {
 fn paginas_desenham_sem_panico() {
     let (ctx, mut app) = app_de_teste();
 
-    let paginas: [(Pagina, Desenho); 5] = [
+    let paginas: [(Pagina, Desenho); 7] = [
         (Pagina::Inicio, crate::ui::inicio::ui),
         (Pagina::Biblia, crate::ui::biblia::ui),
         (Pagina::Busca, crate::ui::busca::ui),
+        (Pagina::Favoritos, crate::ui::favoritos::ui),
+        (Pagina::Planos, crate::ui::planos::ui),
         (Pagina::Configuracoes, crate::ui::configuracoes::ui),
         (Pagina::Historico, crate::ui::historico::ui),
     ];
@@ -241,4 +243,65 @@ fn scroll_area_memoria_nao_cresce_indefinidamente() {
         depois <= base + 1,
         "egui::Memory cresceu sem limite: base={base} depois={depois}"
     );
+}
+
+/// #80: favorito com marcador e tag, filtros ativos, desenha sem pânico.
+#[test]
+fn favoritos_com_marcadores_e_filtros_desenham() {
+    let (ctx, mut app) = app_de_teste();
+    let id = app
+        .db
+        .versiculos(1, 1)
+        .expect("versículos no banco em memória")
+        .first()
+        .map(|v| v.id)
+        .expect("primeiro versículo");
+    app.db.toggle_favorito(id).expect("favoritar");
+    app.db
+        .definir_cor_favorito(id, Some("ouro"))
+        .expect("definir cor");
+    app.db
+        .adicionar_tag_favorito(id, "promessa")
+        .expect("adicionar tag");
+    app.recarregar_colecoes().expect("recarregar coleções");
+    app.ui.favoritos_cor = Some("ouro".to_owned());
+    app.ui.favoritos_tag = Some("promessa".to_owned());
+    desenhar(&ctx, &mut app, crate::ui::favoritos::ui);
+}
+
+/// #81: o leitor desenha com favorito colorido (fundo suave).
+#[test]
+fn biblia_com_favorito_colorido_desenha() {
+    let (ctx, mut app) = app_de_teste();
+    let id = app
+        .db
+        .versiculos(1, 1)
+        .expect("versículos no banco em memória")
+        .first()
+        .map(|v| v.id)
+        .expect("primeiro versículo");
+    app.db.toggle_favorito(id).expect("favoritar");
+    app.db
+        .definir_cor_favorito(id, Some("vinho"))
+        .expect("definir cor");
+    app.recarregar_colecoes().expect("recarregar coleções");
+    desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+}
+
+/// #82: plano embutido, iniciar, concluir item, navegar dias e desenhar.
+#[test]
+fn planos_progresso_e_checklist() {
+    let (ctx, mut app) = app_de_teste();
+    app.recarregar_planos();
+    assert!(!app.ui.planos.is_empty(), "planos embutidos disponíveis");
+    assert!(app.ui.plano_sel.is_some(), "primeiro plano selecionado");
+    app.iniciar_plano_selecionado();
+    let dia = app.ui.plano_dia.clone().expect("dia do plano carregado");
+    let item = dia.itens.first().expect("item no dia 1").clone();
+    app.marcar_item_plano(item.dia, item.livro_id, item.capitulo, true);
+    let progresso = app.ui.plano_progresso.clone().expect("progresso");
+    assert!(progresso.itens_concluidos >= 1);
+    app.plano_proximo_dia();
+    app.plano_dia_anterior();
+    desenhar(&ctx, &mut app, crate::ui::planos::ui);
 }

@@ -47,13 +47,17 @@ capture() {
   wait "$app_pid" 2>/dev/null || true
 }
 
-for pagina in inicio biblia busca favoritos anotacoes historico configuracoes; do
+# BIBLIA_DEMO_PAGES permite capturar só algumas telas (ex.: "favoritos biblia planos").
+PAGINAS="${BIBLIA_DEMO_PAGES:-inicio biblia busca favoritos planos anotacoes historico configuracoes}"
+for pagina in $PAGINAS; do
   capture "$pagina" "$pagina"
 done
 
-# Busca por referência direta (Gênesis 5, versículo 2).
-capture busca referencia "Gênesis 5,2"
-# Tema escuro, para conferir as cores dos selects e campos.
-capture busca busca-escuro "Deus" "escuro"
+if [[ -z "${BIBLIA_DEMO_PAGES:-}" ]]; then
+  # Busca por referência direta (Gênesis 5, versículo 2).
+  capture busca referencia "Gênesis 5,2"
+  # Tema escuro, para conferir as cores dos selects e campos.
+  capture busca busca-escuro "Deus" "escuro"
+fi
 
 echo "Screenshots salvos em $OUT"

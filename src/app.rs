@@ -133,6 +133,8 @@ pub enum Pagina {
     Historico,
     /// Página limpa do versículo do dia, pronta para ler capítulo e compartilhar.
     VersiculoDia,
+    /// Planos de leitura com progresso (#59).
+    Planos,
 }
 
 impl Pagina {
@@ -146,6 +148,7 @@ impl Pagina {
             "configuracoes" | "configurações" | "settings" => Some(Self::Configuracoes),
             "historico" | "histórico" | "history" => Some(Self::Historico),
             "versiculo_dia" | "versículo-do-dia" | "versiculo-do-dia" => Some(Self::VersiculoDia),
+            "planos" | "planos-de-leitura" | "plans" => Some(Self::Planos),
             _ => None,
         }
     }
@@ -160,6 +163,7 @@ impl Pagina {
             Self::Configuracoes => "Configurações",
             Self::Historico => "Histórico",
             Self::VersiculoDia => "Versículo do dia",
+            Self::Planos => "Planos",
         }
     }
 }
@@ -705,6 +709,54 @@ impl BibliaApp {
                 Err(erro) => self.avisar_falha_dados("buscar versículos de exemplo", &erro),
             }
         }
+        // #58/#59: demo com marcadores, tags e um plano em andamento para as
+        // capturas de tela mostrarem a UI completa.
+        match self.db.favoritos() {
+            Ok(favoritos) => {
+                for (i, f) in favoritos.iter().take(3).enumerate() {
+                    let cor = ["ouro", "vinho", "oliva"][i % 3];
+                    let tag = ["promessa", "oração", "fé"][i % 3];
+                    if f.cor.is_none() {
+                        if let Err(erro) = self.db.definir_cor_favorito(f.versiculo_id, Some(cor)) {
+                            self.avisar_falha_dados("semear marcador", &erro);
+                        }
+                    }
+                    if let Err(erro) = self.db.adicionar_tag_favorito(f.versiculo_id, tag) {
+                        self.avisar_falha_dados("semear tag", &erro);
+                    }
+                }
+            }
+            Err(erro) => self.avisar_falha_dados("ler favoritos de exemplo", &erro),
+        }
+        match self.db.plano_por_slug("salmos-proverbios") {
+            Ok(Some(plano)) => {
+                if plano.inicio.is_none() {
+                    if let Err(erro) = self.db.iniciar_plano(plano.id) {
+                        self.avisar_falha_dados("semear plano", &erro);
+                    }
+                }
+                match self.db.plano_hoje(plano.id) {
+                    Ok(Some(dia)) => {
+                        if let Some(item) = dia.itens.first() {
+                            if let Err(erro) = self.db.marcar_concluido(
+                                plano.id,
+                                item.dia,
+                                item.livro_id,
+                                item.capitulo,
+                                true,
+                            ) {
+                                self.avisar_falha_dados("semear progresso do plano", &erro);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(erro) => self.avisar_falha_dados("ler o dia do plano", &erro),
+                }
+            }
+            Ok(None) => {}
+            Err(erro) => self.avisar_falha_dados("buscar plano de exemplo", &erro),
+        }
+
         self.recarregar_colecoes_avisando();
     }
 
@@ -1038,8 +1090,10 @@ impl BibliaApp {
     pub fn recarregar_colecoes(&mut self) -> Result<(), BibliaError> {
         let favoritos = self.db.favoritos()?;
         let anotacoes = self.db.anotacoes()?;
+        let tags = self.db.tags()?;
         self.favoritos = favoritos;
         self.anotacoes = anotacoes;
+        self.ui.tags_disponiveis = tags;
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
         Ok(())
     }
@@ -1069,6 +1123,170 @@ impl BibliaApp {
         }
         if self.pagina == Pagina::Favoritos {
             self.recarregar_colecoes_avisando();
+        }
+    }
+
+    /// Define/limpa a cor de marcador de um favorito (#58).
+    pub fn definir_cor_favorito(&mut self, versiculo_id: i64, cor: Option<&str>) {
+        match self.db.definir_cor_favorito(versiculo_id, cor) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.set_status(match cor {
+                    Some(c) => format!("Marcador definido: {c}"),
+                    None => "Marcador removido".to_owned(),
+                });
+            }
+            Err(erro) => self.avisar_falha_dados("definir a cor do favorito", &erro),
+        }
+    }
+
+    /// Adiciona uma tag a um favorito (#58).
+    pub fn adicionar_tag_favorito(&mut self, versiculo_id: i64, tag: &str) {
+        match self.db.adicionar_tag_favorito(versiculo_id, tag) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.set_status(format!("Tag “{}” adicionada", tag.trim()));
+            }
+            Err(erro) => self.avisar_falha_dados("adicionar a tag", &erro),
+        }
+    }
+
+    /// Remove uma tag de um favorito (#58).
+    pub fn remover_tag_favorito(&mut self, versiculo_id: i64, tag: &str) {
+        match self.db.remover_tag_favorito(versiculo_id, tag) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.set_status(format!("Tag “{}” removida", tag.trim()));
+            }
+            Err(erro) => self.avisar_falha_dados("remover a tag", &erro),
+        }
+    }
+
+    /// Carrega a lista de planos e seleciona o primeiro se necessário (#59).
+    pub fn recarregar_planos(&mut self) {
+        match self.db.planos() {
+            Ok(planos) => {
+                self.ui.planos = planos;
+                let valido = self
+                    .ui
+                    .plano_sel
+                    .filter(|id| self.ui.planos.iter().any(|p| p.id == *id));
+                self.ui.plano_sel = valido.or_else(|| self.ui.planos.first().map(|p| p.id));
+                self.ui.plano_carregado = true;
+                if let Some(id) = self.ui.plano_sel {
+                    self.selecionar_plano(id);
+                }
+            }
+            Err(erro) => self.avisar_falha_dados("carregar os planos de leitura", &erro),
+        }
+    }
+
+    /// Seleciona um plano e abre o dia atual (#59).
+    pub fn selecionar_plano(&mut self, plano_id: i64) {
+        self.ui.plano_sel = Some(plano_id);
+        self.ui.plano_confirmar_reinicio = false;
+        match self.db.plano_hoje(plano_id) {
+            Ok(Some(dia)) => {
+                self.ui.plano_dia_visivel = dia.dia;
+                self.ui.plano_dia = Some(dia);
+            }
+            Ok(None) => {
+                self.ui.plano_dia_visivel = 1;
+                self.recarregar_plano_dia(plano_id);
+            }
+            Err(erro) => self.avisar_falha_dados("carregar o dia do plano", &erro),
+        }
+        self.recarregar_progresso_plano(plano_id);
+    }
+
+    fn recarregar_plano_dia(&mut self, plano_id: i64) {
+        let dia = self.ui.plano_dia_visivel.max(1);
+        match self.db.plano_dia(plano_id, dia) {
+            Ok(d) => self.ui.plano_dia = d,
+            Err(erro) => self.avisar_falha_dados("carregar o dia do plano", &erro),
+        }
+    }
+
+    fn recarregar_progresso_plano(&mut self, plano_id: i64) {
+        match self.db.progresso(plano_id) {
+            Ok(p) => self.ui.plano_progresso = Some(p),
+            Err(erro) => self.avisar_falha_dados("calcular o progresso do plano", &erro),
+        }
+    }
+
+    /// Navega para o dia anterior do plano (#59).
+    pub fn plano_dia_anterior(&mut self) {
+        if self.ui.plano_dia_visivel > 1 {
+            self.ui.plano_dia_visivel -= 1;
+            if let Some(id) = self.ui.plano_sel {
+                self.recarregar_plano_dia(id);
+            }
+        }
+    }
+
+    /// Navega para o próximo dia do plano (#59).
+    pub fn plano_proximo_dia(&mut self) {
+        let total = self
+            .ui
+            .planos
+            .iter()
+            .find(|p| Some(p.id) == self.ui.plano_sel)
+            .map(|p| p.total_dias)
+            .unwrap_or(0);
+        if self.ui.plano_dia_visivel < total {
+            self.ui.plano_dia_visivel += 1;
+            if let Some(id) = self.ui.plano_sel {
+                self.recarregar_plano_dia(id);
+            }
+        }
+    }
+
+    /// Marca/desmarca um capítulo do plano (#59).
+    pub fn marcar_item_plano(&mut self, dia: i32, livro_id: i64, capitulo: i32, concluido: bool) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            return;
+        };
+        match self
+            .db
+            .marcar_concluido(plano_id, dia, livro_id, capitulo, concluido)
+        {
+            Ok(()) => {
+                self.recarregar_plano_dia(plano_id);
+                self.recarregar_progresso_plano(plano_id);
+            }
+            Err(erro) => self.avisar_falha_dados("marcar o capítulo do plano", &erro),
+        }
+    }
+
+    /// Inicia o plano selecionado hoje (#59).
+    pub fn iniciar_plano_selecionado(&mut self) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.iniciar_plano(plano_id) {
+            Ok(()) => {
+                self.set_status("Plano iniciado hoje");
+                self.selecionar_plano(plano_id);
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("iniciar o plano", &erro),
+        }
+    }
+
+    /// Reinicia (zera progresso) o plano selecionado (#59).
+    pub fn reiniciar_plano_selecionado(&mut self) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.reiniciar_plano(plano_id) {
+            Ok(()) => {
+                self.ui.plano_confirmar_reinicio = false;
+                self.set_status("Plano reiniciado");
+                self.ui.plano_dia_visivel = 1;
+                self.selecionar_plano(plano_id);
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("reiniciar o plano", &erro),
         }
     }
 
@@ -1862,6 +2080,7 @@ impl BibliaApp {
             Pagina::Configuracoes => "tela-configuracoes".to_owned(),
             Pagina::Historico => "tela-historico".to_owned(),
             Pagina::VersiculoDia => "tela-versiculo-do-dia".to_owned(),
+            Pagina::Planos => "tela-planos".to_owned(),
         }
     }
 
@@ -2198,6 +2417,7 @@ impl eframe::App for BibliaApp {
                 Pagina::Configuracoes => ui::configuracoes::ui(ui, self),
                 Pagina::Historico => ui::historico::ui(ui, self),
                 Pagina::VersiculoDia => ui::versiculo_dia::ui(ui, self),
+                Pagina::Planos => ui::planos::ui(ui, self),
             });
             self.rolagem = output.state.offset;
             self.registrar_id_scroll(ctx, output.id);
