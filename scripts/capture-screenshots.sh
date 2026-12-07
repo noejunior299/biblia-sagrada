@@ -34,8 +34,15 @@ sleep 1
 
 capture() {
   local pagina="$1" arquivo="$2" termo="${3:-Deus}" tema="${4:-$TEMA_PADRAO}"
+  local pagina_env="$pagina"
+  local -a extra=()
+  # "sobre" é um modal, não uma página navegável.
+  if [[ "$pagina" == "sobre" ]]; then
+    pagina_env="inicio"
+    extra=(BIBLIA_DEMO_SOBRE=1)
+  fi
   echo "Capturando: $arquivo ($pagina, $tema)"
-  BIBLIA_DEMO=1 BIBLIA_DEMO_PAGE="$pagina" BIBLIA_DEMO_TERM="$termo" \
+  env "${extra[@]}" BIBLIA_DEMO=1 BIBLIA_DEMO_PAGE="$pagina_env" BIBLIA_DEMO_TERM="$termo" \
     BIBLIA_DEMO_TEMA="$tema" \
     "$BIN" >"/tmp/opencode/app-$arquivo.log" 2>&1 &
   local app_pid=$!

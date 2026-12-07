@@ -519,6 +519,10 @@ impl BibliaApp {
                 }
             }
             app.semear_demo();
+            // Captura do modal Sobre (não é uma página navegável).
+            if std::env::var_os("BIBLIA_DEMO_SOBRE").is_some() {
+                app.sobre = true;
+            }
             if let Ok(pagina) = std::env::var("BIBLIA_DEMO_PAGE") {
                 if let Some(p) = Pagina::from_env(&pagina) {
                     app.pagina = p;

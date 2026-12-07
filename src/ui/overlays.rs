@@ -570,6 +570,22 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     }
 }
 
+/// Textura do avatar do criador, carregada uma vez e cacheada no contexto.
+fn textura_avatar(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("sobre-avatar-noejunior299");
+    if let Some(textura) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(textura);
+    }
+    // Embutida no binário: o Sobre funciona offline.
+    let bytes = include_bytes!("../../assets/avatar-noejunior299.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let tamanho = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(tamanho, img.as_raw());
+    let textura = ctx.load_texture("sobre-avatar", color, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, textura.clone()));
+    Some(textura)
+}
+
 fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     // #53: `estatisticas` não é `unwrap_or_default()`. Falha vira aviso;
     // não mostramos zeros como se não houvesse dados.
@@ -652,10 +668,54 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             );
             theme::linha(ui, "Última leitura", &ultimo, p);
             ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            // Criador: foto, nome, canais e convite a contribuir.
+            ui.horizontal(|ui| {
+                if let Some(textura) = textura_avatar(ctx) {
+                    ui.add(
+                        egui::Image::new(&textura)
+                            .fit_to_exact_size(egui::vec2(56.0, 56.0))
+                            .corner_radius(egui::CornerRadius::same(28)),
+                    );
+                    ui.add_space(10.0);
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Noé Júnior Dombaxi Idagi")
+                            .size(14.0)
+                            .strong()
+                            .color(p.ink),
+                    );
+                    ui.label(
+                        egui::RichText::new("Criador do aplicativo")
+                            .size(12.0)
+                            .color(p.ink_soft),
+                    );
+                    ui.label(
+                        egui::RichText::new("Aberto a qualquer dúvida.")
+                            .size(12.0)
+                            .color(p.ink_soft),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            ui.hyperlink_to(
+                "LinkedIn · noejunior299",
+                "https://www.linkedin.com/in/noejunior299/",
+            );
+            ui.hyperlink_to(
+                "GitHub · noejunior299/biblia-sagrada",
+                "https://github.com/noejunior299/biblia-sagrada",
+            );
+            ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Código sob licença MIT. Fontes sob licença OFL.")
-                    .size(12.0)
-                    .color(p.ink_soft),
+                egui::RichText::new(
+                    "Código aberto (open source) sob licença MIT: qualquer pessoa pode contribuir.\nFontes sob licença OFL.",
+                )
+                .size(12.0)
+                .color(p.ink_soft),
             );
         });
     if resposta.should_close() {
