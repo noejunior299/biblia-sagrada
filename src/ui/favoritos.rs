@@ -163,7 +163,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .color(p.ink_soft),
             );
             ui.add_space(10.0);
-            if ui.button("Abrir a Bíblia").clicked() {
+            if theme::botao_primario(ui, "Abrir a Bíblia", &p).clicked() {
                 app.navegar(Pagina::Biblia);
             }
         } else {

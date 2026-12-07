@@ -136,10 +136,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             ui.horizontal_wrapped(|ui| {
                 let min = egui::vec2(ALVO_MINIMO, ALVO_MINIMO);
                 if plano.inicio.is_none() {
-                    if ui
-                        .add(egui::Button::new("Iniciar plano").min_size(min))
-                        .clicked()
-                    {
+                    if theme::botao_primario(ui, "Iniciar plano", &p).clicked() {
                         acao = Some(Acao::Iniciar);
                     }
                 } else {

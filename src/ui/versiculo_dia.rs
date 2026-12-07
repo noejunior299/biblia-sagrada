@@ -70,10 +70,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             ui.add_space(18.0);
             ui.horizontal_wrapped(|ui| {
                 let min = egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO);
-                if ui
-                    .add(egui::Button::new("Ler capítulo completo").min_size(min))
-                    .clicked()
-                {
+                if theme::botao_primario(ui, "Ler capítulo completo", &p).clicked() {
                     app.ir_para(
                         versiculo.livro_id,
                         versiculo.capitulo,

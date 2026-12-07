@@ -21,6 +21,12 @@ pub struct Palette {
     pub rule: Color32,
     pub gold: Color32,
     pub gold_wash: Color32,
+    /// Ouro de hover (mais claro que `gold`).
+    pub gold_forte: Color32,
+    /// Ouro pressionado (mais escuro que `gold`).
+    pub gold_pressionado: Color32,
+    /// Texto sobre preenchimento dourado (botão primário).
+    pub sobre_ouro: Color32,
     pub wine: Color32,
     pub moss: Color32,
 }
@@ -65,6 +71,9 @@ pub fn palette(tema: Tema) -> Palette {
             // #61 WCAG AA: ouro escurecido para contraste ≥4.5 sobre `paper`.
             gold: rgb(0x7A, 0x5A, 0x28),
             gold_wash: rgb(0xEF, 0xE7, 0xD5),
+            gold_forte: rgb(0x8C, 0x68, 0x30),
+            gold_pressionado: rgb(0x66, 0x4A, 0x20),
+            sobre_ouro: rgb(0xF5, 0xF2, 0xEA),
             wine: rgb(0x8A, 0x35, 0x35),
             moss: rgb(0x3F, 0x6B, 0x4A),
         },
@@ -76,6 +85,9 @@ pub fn palette(tema: Tema) -> Palette {
             rule: rgb(0x7E, 0x66, 0x57),
             gold: rgb(0xD4, 0xAF, 0x6A),
             gold_wash: rgb(0x3A, 0x2F, 0x21),
+            gold_forte: rgb(0xE2, 0xC1, 0x83),
+            gold_pressionado: rgb(0xBE, 0x9A, 0x55),
+            sobre_ouro: rgb(0x19, 0x13, 0x10),
             wine: rgb(0xC9, 0x6C, 0x6C),
             moss: rgb(0x7F, 0xAE, 0x8A),
         },
@@ -88,6 +100,9 @@ pub fn palette(tema: Tema) -> Palette {
             rule: rgb(0x00, 0x00, 0x00),
             gold: rgb(0x00, 0x00, 0x8B), // azul-marinho escuro ≥7:1 sobre branco
             gold_wash: rgb(0xFF, 0xFF, 0x00), // fundo de destaque; texto preto
+            gold_forte: rgb(0x00, 0x00, 0xB0),
+            gold_pressionado: rgb(0x00, 0x00, 0x66),
+            sobre_ouro: rgb(0xFF, 0xFF, 0xFF),
             wine: rgb(0x8B, 0x00, 0x00), // vermelho escuro ≥7:1 sobre branco
             moss: rgb(0x00, 0x4D, 0x00), // verde escuro ≥7:1 sobre branco
         },
@@ -183,6 +198,32 @@ pub fn botao_acao(
     resposta
 }
 
+/// Botão da ação principal de uma tela: preenchido em ouro, texto de alto
+/// contraste e estados hover/pressionado próprios.
+///
+/// Secundárias continuam usando `ui.button`/`Button::new`, que herdam o
+/// visual suave global (cantos de 6 px, hover em `gold_wash`).
+pub fn botao_primario(ui: &mut egui::Ui, rotulo: impl Into<String>, p: &Palette) -> egui::Response {
+    let rotulo = rotulo.into();
+    ui.scope(|ui| {
+        let w = &mut ui.style_mut().visuals.widgets;
+        w.inactive.bg_fill = p.gold;
+        w.inactive.weak_bg_fill = p.gold;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, p.gold);
+        w.inactive.fg_stroke = Stroke::new(1.0_f32, p.sobre_ouro);
+        w.hovered.bg_fill = p.gold_forte;
+        w.hovered.weak_bg_fill = p.gold_forte;
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, p.gold_pressionado);
+        w.hovered.fg_stroke = Stroke::new(1.0_f32, p.sobre_ouro);
+        w.active.bg_fill = p.gold_pressionado;
+        w.active.weak_bg_fill = p.gold_pressionado;
+        w.active.bg_stroke = Stroke::new(1.0_f32, p.gold_pressionado);
+        w.active.fg_stroke = Stroke::new(1.0_f32, p.sobre_ouro);
+        ui.add(egui::Button::new(egui::RichText::new(rotulo).strong()))
+    })
+    .inner
+}
+
 /// Aviso não-bloqueante de falha de dados (#53).
 ///
 /// Usa `visuals.error_fg_color` (mapeado para a cor `wine` da paleta), não
@@ -240,13 +281,13 @@ pub fn apply(
     // o popup branco no tema claro e o azul/noite no tema escuro.
     visuals.window_fill = p.surface;
     visuals.window_stroke = Stroke::new(1.0_f32, p.rule);
-    visuals.window_corner_radius = egui::CornerRadius::ZERO;
-    visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
     let sombra = egui::Shadow {
-        offset: [0, 2],
-        blur: 8,
+        offset: [0, 4],
+        blur: 14,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(0x1C, 0x19, 0x17, 20),
+        color: Color32::from_rgba_unmultiplied(0x1C, 0x19, 0x17, 28),
     };
     visuals.popup_shadow = sombra;
     visuals.window_shadow = sombra;
@@ -262,27 +303,27 @@ pub fn apply(
     widget.inactive.weak_bg_fill = p.surface; // o botão do ComboBox usa `weak_bg_fill`
     widget.inactive.bg_stroke = Stroke::new(1.0_f32, p.rule);
     widget.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.inactive.corner_radius = egui::CornerRadius::same(4);
+    widget.inactive.corner_radius = egui::CornerRadius::same(6);
 
     widget.hovered.bg_fill = p.gold_wash;
     widget.hovered.weak_bg_fill = p.gold_wash;
     widget.hovered.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.hovered.corner_radius = egui::CornerRadius::same(4);
+    widget.hovered.corner_radius = egui::CornerRadius::same(6);
 
     widget.active.bg_fill = p.gold_wash;
     widget.active.weak_bg_fill = p.gold_wash;
     widget.active.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.active.corner_radius = egui::CornerRadius::same(4);
+    widget.active.corner_radius = egui::CornerRadius::same(6);
 
     // Estado do botão do ComboBox enquanto o menu está aberto: filete dourado
     // e fundo de superfície, coerente com o popup que ele abre.
     widget.open.bg_fill = p.surface;
     widget.open.weak_bg_fill = p.surface;
     widget.open.bg_stroke = Stroke::new(1.0_f32, p.gold);
-    widget.open.fg_stroke = Stroke::new(1.0_f32, p.gold);
-    widget.open.corner_radius = egui::CornerRadius::same(4);
+    widget.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    widget.open.corner_radius = egui::CornerRadius::same(6);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
@@ -311,10 +352,14 @@ pub fn apply(
     } else {
         style.animation_time
     };
-    // 12 px de texto + 2 × 6 px de padding; alvo mínimo WCAG ≥44 px via
-    // `ALVO_MINIMO`. Padding folgado ajuda `button_padding` a atingir o alvo.
-    style.spacing.button_padding = egui::vec2(8.0, 6.0);
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    // Botões e selects mais folgados: padding horizontal generoso, altura
+    // mínima de 30 px e espaçamento entre itens. Alvos críticos continuam
+    // usando `ALVO_MINIMO` (WCAG ≥44 px) explicitamente.
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.combo_width = 160.0;
+    style.spacing.menu_margin = egui::Margin::same(8);
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(std::sync::Arc::new(style));
 }
@@ -378,6 +423,25 @@ mod testes_contraste {
                     assert!(razao >= CONTRASTE_AA_NAO_TEXTO,
                         "WCAG 1.4.11 falhou ({tema:?}): {nome_e} sobre {nome_f} = {razao:.2} < {CONTRASTE_AA_NAO_TEXTO}");
                 }
+            }
+        }
+    }
+
+    /// Botão primário: texto `sobre_ouro` sobre os três estados do ouro.
+    #[test]
+    fn contraste_texto_botao_primario() {
+        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste] {
+            let p = palette(tema);
+            for (nome, fundo) in [
+                ("gold", p.gold),
+                ("gold_forte", p.gold_forte),
+                ("gold_pressionado", p.gold_pressionado),
+            ] {
+                let razao = contrast_ratio(p.sobre_ouro, fundo);
+                assert!(
+                    razao >= CONTRASTE_AA_TEXTO,
+                    "botão primário ({tema:?}): sobre_ouro sobre {nome} = {razao:.2} < {CONTRASTE_AA_TEXTO}"
+                );
             }
         }
     }
