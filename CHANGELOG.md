@@ -6,6 +6,15 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.6]
+
+### Adicionado
+
+- Marcar capítulo como **lido** no fim da página da Bíblia, com estado
+  persistido por capítulo (schema v3, `capitulos_lidos`).
+- Sincronização nos dois sentidos com os planos de leitura: capítulo lido
+  conclui os itens do plano e vice-versa.
+
 ## [1.4.5]
 
 ### Adicionado
