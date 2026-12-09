@@ -77,6 +77,39 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             app.set_escala_global(2.0);
         }
     });
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new("Atalhos de leitura (capítulo anterior/próximo)")
+            .size(12.0)
+            .color(p.ink_soft),
+    );
+    if app.ui.atalho_proximo_texto.is_empty() {
+        app.ui.atalho_proximo_texto = app.atalho_proximo_capitulo.name().to_string();
+    }
+    if app.ui.atalho_anterior_texto.is_empty() {
+        app.ui.atalho_anterior_texto = app.atalho_capitulo_anterior.name().to_string();
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Próximo");
+        ui.add(
+            egui::TextEdit::singleline(&mut app.ui.atalho_proximo_texto)
+                .desired_width(80.0)
+                .hint_text("ex.: Right, N"),
+        );
+        ui.label("Anterior");
+        ui.add(
+            egui::TextEdit::singleline(&mut app.ui.atalho_anterior_texto)
+                .desired_width(80.0)
+                .hint_text("ex.: Left, P"),
+        );
+        if ui.button("Salvar atalhos").clicked() {
+            let proximo = app.ui.atalho_proximo_texto.clone();
+            let anterior = app.ui.atalho_anterior_texto.clone();
+            if let Err(msg) = app.set_atalhos_leitura(&proximo, &anterior) {
+                app.set_status(msg);
+            }
+        }
+    });
     ui.label(
         egui::RichText::new(
             "Atalhos de teclado documentados em Ajuda → Atalhos. Navegação completa por Tab.",
@@ -169,6 +202,21 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         if let Err(erro) = app
             .db
             .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string())
+        {
+            app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
+        }
+    }
+    let mut notificacao_plano = cfg.notificacao_plano;
+    if ui
+        .checkbox(
+            &mut notificacao_plano,
+            "Avisar os capítulos do plano ao abrir",
+        )
+        .clicked()
+    {
+        if let Err(erro) = app
+            .db
+            .set_configuracao("notificacao_plano", &notificacao_plano.to_string())
         {
             app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
         }

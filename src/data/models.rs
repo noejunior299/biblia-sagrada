@@ -288,11 +288,21 @@ pub struct Configuracoes {
     pub versao_biblia: String,
     pub backup_automatico: bool,
     pub notificacao_versiculo_dia: bool,
+    /// Avisar no início quando houver capítulos pendentes no plano do dia (#95).
+    pub notificacao_plano: bool,
     pub formato_exportacao: String,
     /// `prefers-reduced-motion` (WCAG 2.3.3 / 2.2.2): desliga animações.
     pub reduce_motion: bool,
     /// Escala global da interface (zoom do egui); ≥200% suportado.
     pub escala_global: f32,
+    /// Itens por página da busca (#96).
+    pub busca_limite: u32,
+    /// Escopo persistido da busca (#96): `versiculos`/`favoritos`/`anotacoes`/`todos`.
+    pub busca_escopo: String,
+    /// Tecla do próximo capítulo (#97), no formato de `egui::Key::from_name`.
+    pub atalho_proximo_capitulo: String,
+    /// Tecla do capítulo anterior (#97).
+    pub atalho_capitulo_anterior: String,
 }
 
 impl Default for Configuracoes {
@@ -305,9 +315,14 @@ impl Default for Configuracoes {
             versao_biblia: "King James em Português".to_string(),
             backup_automatico: true,
             notificacao_versiculo_dia: true,
+            notificacao_plano: true,
             formato_exportacao: "json".to_string(),
             reduce_motion: false,
             escala_global: 1.0,
+            busca_limite: 50,
+            busca_escopo: "versiculos".to_string(),
+            atalho_proximo_capitulo: "Right".to_string(),
+            atalho_capitulo_anterior: "Left".to_string(),
         }
     }
 }
@@ -363,6 +378,50 @@ pub enum EscopoBusca {
     Anotacoes,
     /// Inclui versículos favoritos **ou** anotados.
     Todos,
+}
+
+impl EscopoBusca {
+    /// Valor persistido em `configuracoes`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Versiculos => "versiculos",
+            Self::Favoritos => "favoritos",
+            Self::Anotacoes => "anotacoes",
+            Self::Todos => "todos",
+        }
+    }
+
+    /// Lê o valor persistido; desconhecido cai no padrão.
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "favoritos" => Self::Favoritos,
+            "anotacoes" | "anotações" => Self::Anotacoes,
+            "todos" | "tudo" => Self::Todos,
+            _ => Self::Versiculos,
+        }
+    }
+}
+
+/// Modo de combinação dos termos da busca (#96).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModoBusca {
+    /// Todas as palavras, em qualquer ordem (padrão).
+    #[default]
+    TodasAsPalavras,
+    /// Frase exata, na ordem digitada.
+    FraseExata,
+    /// Palavras próximas (janela de `busca_distancia` tokens).
+    PalavrasProximas,
+}
+
+impl ModoBusca {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::TodasAsPalavras => "todas",
+            Self::FraseExata => "frase",
+            Self::PalavrasProximas => "proximas",
+        }
+    }
 }
 
 /// Parâmetros de paginação (#60): `pagina`/`limite`/`offset`.

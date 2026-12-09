@@ -60,6 +60,9 @@ unsafe_code = "deny"
 # e compatível com `cargo clippy --all-targets -- -D warnings` no CI.
 all = "warn"
 
+[dev-dependencies]
+egui_kittest = { version = "0.31", features = ["eframe"] }
+
 [package.metadata.rpm]
 package = "biblia-sagrada"
 

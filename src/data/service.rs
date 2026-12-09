@@ -25,9 +25,9 @@ use serde_json::{json, Value};
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, CorFiltro, EscopoBusca, Estatisticas, FamiliaFonte,
-    Favorito, Historico, HistoricoVersiculo, Livro, OrdenarFavoritos, Paginacao, PlanoDia,
-    PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result, ResultadoBusca, ResultadoPagina,
-    TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
+    Favorito, Historico, HistoricoVersiculo, Livro, ModoBusca, OrdenarFavoritos, Paginacao,
+    PlanoDia, PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result, ResultadoBusca,
+    ResultadoPagina, TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -181,9 +181,14 @@ const CONFIG_PADRAO: &[(&str, &str)] = &[
     ("versao_biblia", "King James em Português"),
     ("backup_automatico", "true"),
     ("notificacao_versiculo_dia", "true"),
+    ("notificacao_plano", "true"),
     ("formato_exportacao", "json"),
     ("reduce_motion", "false"),
     ("escala_global", "1.0"),
+    ("busca_limite", "50"),
+    ("busca_escopo", "versiculos"),
+    ("atalho_proximo_capitulo", "Right"),
+    ("atalho_capitulo_anterior", "Left"),
 ];
 
 /// Aliases aceitos pelo parser de referência. O alvo é sempre uma abreviação
@@ -458,6 +463,10 @@ impl SqliteBibliaService {
         }
         // Planos embutidos offline (#59): idempotente; precisa de `livros`.
         semear_planos_embutidos(&conn)?;
+        // #96: índice FTS das anotações (idempotente; só com FTS5 disponível).
+        if fts {
+            garantir_fts_anotacoes(&conn)?;
+        }
 
         // #43: após a importação/reindexação, devolve o `-wal` ao tamanho
         // mínimo. `synchronous=NORMAL` (acima) permanece inalterado.
@@ -650,6 +659,26 @@ impl SqliteBibliaService {
         escopo: EscopoBusca,
         paginacao: Paginacao,
     ) -> Result<ResultadoPagina> {
+        let modo = if exata {
+            ModoBusca::FraseExata
+        } else {
+            ModoBusca::TodasAsPalavras
+        };
+        self.buscar_paginado_modo(termo, livro_id, testamento, modo, 5, escopo, paginacao)
+    }
+
+    /// Busca com modo de combinação (#96): todas, frase exata ou próximas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn buscar_paginado_modo(
+        &self,
+        termo: &str,
+        livro_id: Option<i64>,
+        testamento: Option<Testamento>,
+        modo: ModoBusca,
+        distancia: u32,
+        escopo: EscopoBusca,
+        paginacao: Paginacao,
+    ) -> Result<ResultadoPagina> {
         let pagina = paginacao.pagina.max(1);
         let offset = paginacao.offset_efetivo();
         let limite = paginacao.limite_efetivo().unwrap_or(0); // 0 = sem limite
@@ -663,7 +692,7 @@ impl SqliteBibliaService {
             total_paginas: 1,
         };
 
-        let consulta = match consulta_fts(termo, exata) {
+        let consulta = match consulta_fts_modo(termo, modo, distancia) {
             Some(c) => c,
             None => return Ok(pagina_vazia()),
         };
@@ -699,7 +728,7 @@ impl SqliteBibliaService {
             termo,
             livro_id,
             testamento,
-            exata,
+            modo,
             escopo,
             paginacao_sql,
             pagina,
@@ -715,14 +744,14 @@ impl SqliteBibliaService {
         termo: &str,
         livro_id: Option<i64>,
         testamento: Option<Testamento>,
-        exata: bool,
+        modo: ModoBusca,
         escopo: EscopoBusca,
         paginacao_sql: String,
         pagina: u32,
         limite: u32,
         offset: u32,
     ) -> Result<ResultadoPagina> {
-        let partes: Vec<String> = if exata {
+        let partes: Vec<String> = if modo == ModoBusca::FraseExata {
             let t = termo.trim();
             if t.is_empty() {
                 return Ok(ResultadoPagina {
@@ -794,32 +823,47 @@ impl SqliteBibliaService {
             });
         }
         let padrao = literal_sql(&format!("%{}%", escapar_like(&needle)));
-        let onde = format!(
-            "WHERE normalizar(a.titulo) LIKE {padrao} ESCAPE '\\' \
+        let casam_like = format!(
+            "SELECT a.versiculo_id FROM anotacoes a \
+             JOIN versiculos v ON a.versiculo_id = v.id \
+             JOIN livros l ON v.livro_id = l.id \
+             WHERE normalizar(a.titulo) LIKE {padrao} ESCAPE '\\' \
              OR normalizar(a.conteudo) LIKE {padrao} ESCAPE '\\' \
              OR normalizar(v.texto) LIKE {padrao} ESCAPE '\\' \
              OR normalizar(l.nome) LIKE {padrao} ESCAPE '\\'"
         );
-        let casam = format!(
-            "FROM anotacoes a \
-             JOIN versiculos v ON a.versiculo_id = v.id \
-             JOIN livros l ON v.livro_id = l.id {onde}"
-        );
-        // total = versículos distintos que casam.
-        let total: i64 = self.conn.query_row(
-            &format!("SELECT COUNT(DISTINCT a.versiculo_id) {casam}"),
-            [],
-            |r| r.get(0),
-        )?;
+
+        // #96: com FTS5, casa título/conteúdo pelo índice e o resto por LIKE;
+        // a UNION deduplica por versículo.
+        let consulta = palavras(termo)
+            .iter()
+            .map(|p| normalizar(p).replace('"', "\"\""))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let (casam, parametro): (String, Option<String>) = if self.fts && !consulta.is_empty() {
+            (
+                format!(
+                    "SELECT a.versiculo_id FROM anotacoes a \
+                     JOIN anotacoes_fts f ON f.rowid = a.id \
+                     WHERE anotacoes_fts MATCH ?1 UNION {casam_like}"
+                ),
+                Some(consulta),
+            )
+        } else {
+            (casam_like, None)
+        };
+
+        let sql_total = format!("SELECT COUNT(*) FROM ({casam})");
+        let total: i64 = match &parametro {
+            Some(c) => self.conn.query_row(&sql_total, params![c], |r| r.get(0))?,
+            None => self.conn.query_row(&sql_total, [], |r| r.get(0))?,
+        };
         let paginacao_sql = paginacao_sql(limite, offset);
-        let from = format!(
-            "FROM versiculos v JOIN livros l ON v.livro_id = l.id \
-             WHERE v.id IN (SELECT a.versiculo_id {casam})"
-        );
         let sql = format!(
-            "SELECT {COLUNAS_BUSCA} {from} ORDER BY l.ordem, v.capitulo, v.numero{paginacao_sql}"
+            "SELECT {COLUNAS_BUSCA} FROM versiculos v JOIN livros l ON v.livro_id = l.id \
+             WHERE v.id IN ({casam}) ORDER BY l.ordem, v.capitulo, v.numero{paginacao_sql}"
         );
-        let itens = self.executar_busca(&sql, None)?;
+        let itens = self.executar_busca(&sql, parametro.as_deref())?;
         Ok(montar_pagina(itens, total, pagina, limite, offset))
     }
 
@@ -1548,6 +1592,89 @@ impl SqliteBibliaService {
         Ok(())
     }
 
+    /// Renomeia um plano custom (#94). Embutidos são somente leitura.
+    pub fn renomear_plano(&self, plano_id: i64, nome: &str) -> Result<()> {
+        let nome = nome.trim();
+        if nome.is_empty() {
+            return Err(BibliaError::Outro(
+                "nome do plano não pode ser vazio".into(),
+            ));
+        }
+        let embutido: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT embutido FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match embutido {
+            None => return Err(BibliaError::Outro(format!("plano {plano_id} não existe"))),
+            Some(true) => {
+                return Err(BibliaError::Outro(
+                    "planos embutidos não podem ser renomeados".into(),
+                ))
+            }
+            Some(false) => {}
+        }
+        self.conn.execute(
+            "UPDATE planos_leitura SET nome = ?1 WHERE id = ?2",
+            params![nome, plano_id],
+        )?;
+        Ok(())
+    }
+
+    /// Conteúdo `.ics` (RFC 5545) do plano: um VEVENT por dia (#95).
+    ///
+    /// Datas partem de `inicio` (ou hoje) e cada dia é um evento de dia inteiro
+    /// com os capítulos na descrição.
+    pub fn plano_ics(&self, plano_id: i64) -> Result<String> {
+        let plano = self
+            .plano(plano_id)?
+            .ok_or_else(|| BibliaError::Outro(format!("plano {plano_id} não existe")))?;
+        let inicio = plano
+            .inicio
+            .as_deref()
+            .and_then(parse_data)
+            .unwrap_or_else(|| Local::now().date_naive());
+        let itens = self.plano_itens(plano_id, None)?;
+        let mut por_dia: std::collections::BTreeMap<i32, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for item in &itens {
+            por_dia
+                .entry(item.dia)
+                .or_default()
+                .push(format!("{} {}", item.abreviacao, item.capitulo));
+        }
+
+        let agora = Local::now().format("%Y%m%dT%H%M%S").to_string();
+        let mut saida = String::new();
+        saida.push_str("BEGIN:VCALENDAR\r\n");
+        saida.push_str("VERSION:2.0\r\n");
+        saida.push_str("PRODID:-//Biblia Sagrada//Plano de leitura//PT-BR\r\n");
+        saida.push_str("CALSCALE:GREGORIAN\r\n");
+        for (dia, capitulos) in por_dia {
+            let data = inicio + chrono::Duration::days((dia - 1) as i64);
+            saida.push_str("BEGIN:VEVENT\r\n");
+            saida.push_str(&format!(
+                "UID:biblia-sagrada-plano-{plano_id}-{dia}@local\r\n"
+            ));
+            saida.push_str(&format!("DTSTAMP:{agora}\r\n"));
+            saida.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", data.format("%Y%m%d")));
+            saida.push_str(&format!(
+                "SUMMARY:{}\r\n",
+                escapar_ics(&format!("{} — dia {dia}", plano.nome))
+            ));
+            saida.push_str(&format!(
+                "DESCRIPTION:{}\r\n",
+                escapar_ics(&capitulos.join(", "))
+            ));
+            saida.push_str("END:VEVENT\r\n");
+        }
+        saida.push_str("END:VCALENDAR\r\n");
+        Ok(saida)
+    }
+
     pub fn anotacoes(&self) -> Result<Vec<Anotacao>> {
         let mut stmt = self.conn.prepare(
             "SELECT a.id, a.versiculo_id, a.titulo, a.conteudo, a.criado_em, a.atualizado_em, \
@@ -1925,6 +2052,21 @@ impl SqliteBibliaService {
         if let Some(v) = valores.get("reduce_motion") {
             cfg.reduce_motion = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
         }
+        if let Some(v) = valores.get("busca_limite") {
+            cfg.busca_limite = v
+                .parse::<u32>()
+                .unwrap_or(50)
+                .min(crate::data::models::LIMITE_BUSCA_MAXIMO);
+        }
+        if let Some(v) = valores.get("busca_escopo") {
+            cfg.busca_escopo = v.clone();
+        }
+        if let Some(v) = valores.get("atalho_proximo_capitulo") {
+            cfg.atalho_proximo_capitulo = v.clone();
+        }
+        if let Some(v) = valores.get("atalho_capitulo_anterior") {
+            cfg.atalho_capitulo_anterior = v.clone();
+        }
         if let Some(v) = valores.get("escala_global") {
             if let Ok(escala) = v.trim().parse::<f32>() {
                 cfg.escala_global = escala.clamp(0.5, 3.0);
@@ -1935,6 +2077,9 @@ impl SqliteBibliaService {
         }
         if let Some(v) = valores.get("backup_automatico") {
             cfg.backup_automatico = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+        }
+        if let Some(v) = valores.get("notificacao_plano") {
+            cfg.notificacao_plano = v == "true";
         }
         if let Some(v) = valores.get("notificacao_versiculo_dia") {
             cfg.notificacao_versiculo_dia =
@@ -2042,6 +2187,7 @@ impl SqliteBibliaService {
                 "versao_biblia": cfg.versao_biblia,
                 "backup_automatico": cfg.backup_automatico,
                 "notificacao_versiculo_dia": cfg.notificacao_versiculo_dia,
+                "notificacao_plano": cfg.notificacao_plano,
                 "formato_exportacao": cfg.formato_exportacao,
             },
         });
@@ -2931,6 +3077,15 @@ fn palavras(s: &str) -> Vec<String> {
 /// Expressão MATCH: termos ligados por AND, ou frase entre aspas na busca exata.
 /// A sanitização remove operadores do FTS5 e duplica aspas (escape da sintaxe).
 fn consulta_fts(termo: &str, exata: bool) -> Option<String> {
+    let modo = if exata {
+        ModoBusca::FraseExata
+    } else {
+        ModoBusca::TodasAsPalavras
+    };
+    consulta_fts_modo(termo, modo, 5)
+}
+
+fn consulta_fts_modo(termo: &str, modo: ModoBusca, distancia: u32) -> Option<String> {
     let partes = palavras(termo);
     if partes.is_empty() {
         return None;
@@ -2941,10 +3096,14 @@ fn consulta_fts(termo: &str, exata: bool) -> Option<String> {
         .iter()
         .map(|p| normalizar(p).replace('"', "\"\""))
         .collect();
-    if exata {
-        Some(format!("\"{}\"", escapadas.join(" ")))
-    } else {
-        Some(escapadas.join(" AND "))
+    match modo {
+        ModoBusca::TodasAsPalavras => Some(escapadas.join(" AND ")),
+        ModoBusca::FraseExata => Some(format!("\"{}\"", escapadas.join(" "))),
+        ModoBusca::PalavrasProximas => Some(format!(
+            "NEAR({}, {})",
+            escapadas.join(" "),
+            distancia.max(1)
+        )),
     }
 }
 
@@ -4491,6 +4650,98 @@ mod testes {
     }
 
     #[test]
+    fn busca_frase_proximas_e_anotacoes_fts() {
+        let s = servico();
+        let pag = Paginacao::nova(1, 10);
+
+        // Frase exata vs todas as palavras.
+        let frase = s
+            .buscar_paginado_modo(
+                "no princípio",
+                None,
+                None,
+                ModoBusca::FraseExata,
+                5,
+                EscopoBusca::Versiculos,
+                pag,
+            )
+            .unwrap();
+        assert!(frase.total >= 1);
+        assert!(frase.itens.iter().any(|i| i.versiculo_id == 1));
+        let invertida = s
+            .buscar_paginado_modo(
+                "princípio no",
+                None,
+                None,
+                ModoBusca::FraseExata,
+                5,
+                EscopoBusca::Versiculos,
+                pag,
+            )
+            .unwrap();
+        assert_eq!(invertida.total, 0);
+
+        // Palavras próximas: mesma frase dentro da janela.
+        let perto = s
+            .buscar_paginado_modo(
+                "princípio Deus",
+                None,
+                None,
+                ModoBusca::PalavrasProximas,
+                5,
+                EscopoBusca::Versiculos,
+                pag,
+            )
+            .unwrap();
+        assert!(perto.total >= 1);
+
+        // FTS de anotações + deduplicação por versículo.
+        s.salvar_anotacao(1, "Reflexão", "termo-unico-xyz").unwrap();
+        s.salvar_anotacao(1, "Outra", "termo-unico-xyz").unwrap();
+        let anot = s.buscar_anotacoes("termo-unico-xyz", pag).unwrap();
+        assert_eq!(anot.total, 1);
+        assert_eq!(anot.itens.len(), 1);
+        assert_eq!(anot.itens[0].versiculo_id, 1);
+
+        // Persistência de escopo/limite.
+        s.set_configuracao("busca_escopo", "anotacoes").unwrap();
+        s.set_configuracao("busca_limite", "100").unwrap();
+        let cfg = s.configuracoes().unwrap();
+        assert_eq!(cfg.busca_escopo, "anotacoes");
+        assert_eq!(cfg.busca_limite, 100);
+    }
+
+    #[test]
+    fn plano_custom_renomear_e_ics() {
+        let s = servico();
+        let id = s.criar_plano("Rascunho", None).unwrap();
+        s.renomear_plano(id, "Meu plano").unwrap();
+        assert_eq!(s.plano(id).unwrap().unwrap().nome, "Meu plano");
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 2).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 3).unwrap();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params!["2026-01-05", id],
+            )
+            .unwrap();
+
+        let ics = s.plano_ics(id).unwrap();
+        assert!(ics.starts_with("BEGIN:VCALENDAR"));
+        assert!(ics.ends_with("END:VCALENDAR\r\n"));
+        assert_eq!(ics.matches("BEGIN:VEVENT").count(), 2);
+        assert!(ics.contains("DTSTART;VALUE=DATE:20260105"));
+        assert!(ics.contains("DTSTART;VALUE=DATE:20260106"));
+        assert!(ics.contains("SUMMARY:Meu plano — dia 1"));
+        assert!(ics.contains("DESCRIPTION:Gn 1\\, Gn 2"));
+
+        // Embutido não renomeia.
+        let embutido = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
+        assert!(s.renomear_plano(embutido.id, "x").is_err());
+    }
+
+    #[test]
     fn capitulo_lido_sincroniza_planos() {
         let s = SqliteBibliaService::open_in_memory().unwrap();
         let plano = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
@@ -4534,6 +4785,33 @@ mod testes {
         s.marcar_concluido(plano, 1, 1, 1, false).unwrap();
         assert!(!s.capitulo_lido(1, 1).unwrap());
     }
+}
+
+/// #96: índice FTS das anotações (título/conteúdo), com triggers e carga.
+const ANOTACOES_FTS_SQL: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS anotacoes_fts USING fts5(
+    titulo, conteudo, content='anotacoes', content_rowid='id',
+    tokenize="unicode61 remove_diacritics 2"
+);
+CREATE TRIGGER IF NOT EXISTS anotacoes_fts_ai AFTER INSERT ON anotacoes BEGIN
+    INSERT INTO anotacoes_fts(rowid, titulo, conteudo) VALUES (new.id, new.titulo, new.conteudo);
+END;
+CREATE TRIGGER IF NOT EXISTS anotacoes_fts_ad AFTER DELETE ON anotacoes BEGIN
+    INSERT INTO anotacoes_fts(anotacoes_fts, rowid, titulo, conteudo) VALUES('delete', old.id, old.titulo, old.conteudo);
+END;
+CREATE TRIGGER IF NOT EXISTS anotacoes_fts_au AFTER UPDATE ON anotacoes BEGIN
+    INSERT INTO anotacoes_fts(anotacoes_fts, rowid, titulo, conteudo) VALUES('delete', old.id, old.titulo, old.conteudo);
+    INSERT INTO anotacoes_fts(rowid, titulo, conteudo) VALUES (new.id, new.titulo, new.conteudo);
+END;
+"#;
+
+fn garantir_fts_anotacoes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(ANOTACOES_FTS_SQL)?;
+    conn.execute(
+        "INSERT INTO anotacoes_fts(rowid, titulo, conteudo)          SELECT a.id, a.titulo, a.conteudo FROM anotacoes a          WHERE NOT EXISTS (SELECT 1 FROM anotacoes_fts f WHERE f.rowid = a.id)",
+        [],
+    )?;
+    Ok(())
 }
 
 // ---- helpers de #58/#59 (merge final-round) ----
@@ -4654,6 +4932,15 @@ fn hoje_iso() -> String {
 fn agora_iso_local() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
+/// Escapa texto para propriedades `.ics` (RFC 5545 §3.3.11).
+fn escapar_ics(texto: &str) -> String {
+    texto
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace('\n', "\\n")
+}
+
 fn parse_data(s: &str) -> Option<NaiveDate> {
     let dia = s.get(0..10).unwrap_or(s);
     NaiveDate::parse_from_str(dia, "%Y-%m-%d").ok()

@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::BibliaApp;
-use crate::data::models::{Testamento, LIMITE_BUSCA_MAXIMO};
+use crate::data::models::{ModoBusca, Testamento, LIMITE_BUSCA_MAXIMO};
 use crate::theme;
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -51,7 +51,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let mut mudou = false;
     let mut livro = app.busca_livro;
     let mut testamento = app.busca_testamento;
-    let mut exata = app.busca_exata;
+    let mut modo = app.busca_modo;
 
     ui.horizontal_wrapped(|ui| {
         let selecionado = livro
@@ -118,11 +118,35 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 }
             });
 
-        if ui
-            .checkbox(&mut exata, egui::RichText::new("Busca exata").color(p.ink))
-            .clicked()
-        {
-            mudou = true;
+        egui::ComboBox::from_id_salt("busca-modo")
+            .selected_text(match modo {
+                ModoBusca::TodasAsPalavras => "Todas as palavras",
+                ModoBusca::FraseExata => "Frase exata",
+                ModoBusca::PalavrasProximas => "Palavras próximas",
+            })
+            .show_ui(ui, |ui| {
+                for (valor, rotulo) in [
+                    (ModoBusca::TodasAsPalavras, "Todas as palavras"),
+                    (ModoBusca::FraseExata, "Frase exata"),
+                    (ModoBusca::PalavrasProximas, "Palavras próximas"),
+                ] {
+                    if ui.selectable_value(&mut modo, valor, rotulo).clicked() {
+                        mudou = true;
+                    }
+                }
+            });
+        if modo == ModoBusca::PalavrasProximas {
+            ui.label(
+                egui::RichText::new("distância")
+                    .size(12.0)
+                    .color(p.ink_soft),
+            );
+            if ui
+                .add(egui::DragValue::new(&mut app.busca_distancia).range(1..=20))
+                .changed()
+            {
+                mudou = true;
+            }
         }
         if ui
             .button(egui::RichText::new("Limpar filtros").color(p.ink))
@@ -130,7 +154,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         {
             livro = None;
             testamento = None;
-            exata = false;
+            modo = ModoBusca::TodasAsPalavras;
             mudou = true;
         }
     });
@@ -138,7 +162,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     if mudou {
         app.busca_livro = livro;
         app.busca_testamento = testamento;
-        app.busca_exata = exata;
+        app.busca_modo = modo;
         agendar(app);
     }
 
