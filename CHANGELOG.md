@@ -6,6 +6,17 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.7]
+
+### Adicionado
+
+- Editor visual de planos custom, exportação `.ics` e lembrete do plano do dia.
+- Busca com frase/`NEAR`, persistência de escopo/tamanho e índice FTS de anotações.
+- Acessibilidade: `egui_kittest`, checklist no CI, reduce-motion do SO e atalhos
+  de leitura remapeáveis.
+- Menu nativo com métrica de descartes e `try_lock`.
+- CI publica a GitHub Release automaticamente em push de tag.
+
 ## [1.4.6]
 
 ### Adicionado
