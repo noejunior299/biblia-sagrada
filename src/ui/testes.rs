@@ -331,3 +331,15 @@ fn biblia_marca_capitulo_lido() {
     app.definir_capitulo_lido(false);
     assert!(!app.capitulo_lido);
 }
+
+/// #97: teste de interação real com `egui_kittest` (AccessKit):
+/// clicar no item "Planos" da sidebar navega para a página.
+#[test]
+fn kittest_sidebar_navega_para_planos() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = egui_kittest::Harness::builder()
+        .build_eframe(|cc| BibliaApp::novo_para_teste(&cc.egui_ctx));
+    harness.get_by_label("Planos").click();
+    harness.run();
+    assert_eq!(harness.state().pagina, Pagina::Planos);
+}

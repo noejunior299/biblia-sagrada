@@ -109,3 +109,18 @@ pub const CONTRASTE_AA_GRANDE: f32 = 3.0;
 pub const CONTRASTE_AA_NAO_TEXTO: f32 = 3.0;
 /// Limite WCAG AAA para texto normal (alto contraste).
 pub const CONTRASTE_AAA_TEXTO: f32 = 7.0;
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Checklist a11y do CI (WCAG 2.2): limites do design system.
+    #[test]
+    fn checklist_a11y_wcag_22() {
+        const { assert!(CONTRASTE_AA_TEXTO >= 4.5) };
+        const { assert!(CONTRASTE_AA_NAO_TEXTO >= 3.0) };
+        const { assert!(CONTRASTE_AAA_TEXTO >= 7.0) };
+        const { assert!(crate::theme::ALVO_MINIMO >= 44.0) };
+        assert_eq!(LIVE_REGION_ID, "biblia-live-region");
+    }
+}

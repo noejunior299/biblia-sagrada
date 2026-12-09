@@ -3,7 +3,7 @@
 //! Cada página recebe o `Ui` do `CentralPanel`; os overlays recebem o `Context`.
 //! Cores e fontes vêm sempre de `crate::theme`.
 
-use crate::data::models::{PlanoDia, PlanoLeitura, Progresso};
+use crate::data::models::{PlanoDia, PlanoItem, PlanoLeitura, Progresso};
 
 /// Estado de UI que antes vivia em `thread_local!` (#55).
 ///
@@ -48,6 +48,18 @@ pub struct EstadoUi {
     pub plano_carregado: bool,
     /// Confirmação em dois cliques do reinício.
     pub plano_confirmar_reinicio: bool,
+    // ---- Planos: editor custom (#94) ----
+    /// Todos os itens do plano selecionado.
+    pub plano_itens: Vec<PlanoItem>,
+    /// Nome em edição no formulário de renomear.
+    pub plano_nome_edit: String,
+    pub plano_novo_livro: Option<i64>,
+    pub plano_novo_capitulo: i32,
+    pub plano_novo_dia: i32,
+    pub plano_confirmar_remocao: bool,
+    // ---- Atalhos de leitura (#97) ----
+    pub atalho_proximo_texto: String,
+    pub atalho_anterior_texto: String,
     // ---- Seletor de livros ----
     pub seletor_termo: String,
     pub seletor_livro: Option<i64>,
@@ -89,6 +101,14 @@ impl Default for EstadoUi {
             plano_dia_visivel: 1,
             plano_carregado: false,
             plano_confirmar_reinicio: false,
+            plano_itens: Vec::new(),
+            plano_nome_edit: String::new(),
+            plano_novo_livro: None,
+            plano_novo_capitulo: 1,
+            plano_novo_dia: 1,
+            plano_confirmar_remocao: false,
+            atalho_proximo_texto: String::new(),
+            atalho_anterior_texto: String::new(),
             seletor_termo: String::new(),
             seletor_livro: None,
             seletor_foco: true,

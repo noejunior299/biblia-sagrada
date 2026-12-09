@@ -362,6 +362,9 @@ pub fn apply(
     style.spacing.menu_margin = egui::Margin::same(8);
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(std::sync::Arc::new(style));
+    // #97: o zoom por teclado do egui conflita com `Ctrl+=/-/0` do texto;
+    // a escala global continua no menu e nas Configurações.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
 // ---------------------------------------------------------------------------

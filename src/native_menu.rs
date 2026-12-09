@@ -14,6 +14,7 @@ use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use raw_window_handle::HasWindowHandle;
 #[cfg(windows)]
 use raw_window_handle::RawWindowHandle;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Limite máximo da fila de eventos de menu (issue #64).
@@ -23,6 +24,19 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// evento novo **com log** — nunca silenciosamente — e a aplicação continua
 /// drenando no `update`.
 pub const MAX_FILA_MENU: usize = 1024;
+
+/// Eventos descartados (fila cheia ou trava indisponível), desde o início.
+static DESCARTADOS: AtomicU64 = AtomicU64::new(0);
+
+/// Total de eventos descartados (métrica do #64).
+pub fn descartados() -> u64 {
+    DESCARTADOS.load(Ordering::Relaxed)
+}
+
+/// Zera a métrica (diagnóstico/testes).
+pub fn zerar_descartados() {
+    DESCARTADOS.store(0, Ordering::Relaxed);
+}
 
 fn eventos() -> &'static Mutex<Vec<MenuEvent>> {
     static EVENTOS: OnceLock<Mutex<Vec<MenuEvent>>> = OnceLock::new();
@@ -35,6 +49,7 @@ fn eventos() -> &'static Mutex<Vec<MenuEvent>> {
 /// descartado com log). Nunca cresce além de [`MAX_FILA_MENU`].
 pub fn try_push(fila: &mut Vec<MenuEvent>, event: MenuEvent) -> bool {
     if fila.len() >= MAX_FILA_MENU {
+        DESCARTADOS.fetch_add(1, Ordering::Relaxed);
         eprintln!(
             "muda: fila de eventos cheia ({}), descartando evento {:?}",
             fila.len(),
@@ -71,8 +86,26 @@ fn travar_fila() -> MutexGuard<'static, Vec<MenuEvent>> {
 
 pub fn install_event_handler() {
     muda::MenuEvent::set_event_handler(Some(Arc::new(|event| {
-        let mut fila = travar_fila();
-        try_push(&mut fila, event);
+        // `try_lock` no callback (#64): nunca bloqueia a thread do menu. Se a
+        // fila estiver em uso, o evento é descartado com métrica e log; o
+        // `update` seguinte drena o que já está na fila.
+        match eventos().try_lock() {
+            Ok(mut fila) => {
+                try_push(&mut fila, event);
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                eprintln!(
+                    "muda: mutex da fila envenenado no callback; recuperando conteudo e limpando marca"
+                );
+                let mut fila = poisoned.into_inner();
+                eventos().clear_poison();
+                try_push(&mut fila, event);
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                DESCARTADOS.fetch_add(1, Ordering::Relaxed);
+                eprintln!("muda: fila ocupada; descartando evento {:?}", event.id());
+            }
+        }
     })));
 }
 
@@ -309,5 +342,40 @@ impl Default for NativeMenu {
 impl Drop for NativeMenu {
     fn drop(&mut self) {
         shutdown();
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// #64: limite da fila, métrica de descarte, poisoning e drenagem.
+    #[test]
+    fn fila_limite_descarte_poisoning_e_drenagem() {
+        drain_events(); // estado limpo
+        zerar_descartados();
+
+        {
+            let mut fila = travar_fila();
+            for i in 0..(MAX_FILA_MENU + 2) {
+                try_push(
+                    &mut fila,
+                    MenuEvent {
+                        id: muda::MenuId::new(format!("t{i}")),
+                    },
+                );
+            }
+            assert_eq!(fila.len(), MAX_FILA_MENU);
+        }
+        assert_eq!(descartados(), 2);
+        assert_eq!(drain_events().len(), MAX_FILA_MENU);
+
+        // Poisoning: recupera o conteúdo e limpa a marca.
+        let mutex = eventos();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("envenena de propósito");
+        }));
+        assert!(travar_fila().is_empty());
     }
 }

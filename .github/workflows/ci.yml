@@ -1,8 +1,8 @@
 name: CI
 
 # Issue #28: validação automática em todo push e pull request.
-# Este workflow apenas valida e gera artefatos; a publicação da release
-# continua sendo uma decisão manual do coordenador (ver docs/release.md).
+# Em push de tag, o job `release` publica os pacotes na GitHub Release
+# (#99). Fora de tags, o workflow apenas valida e gera artefatos.
 on:
   push:
   pull_request:
@@ -86,6 +86,8 @@ jobs:
       - name: cargo test --locked
         # Xvfb deixa o harness de UI futuro rodar sem display físico.
         run: xvfb-run -a cargo test --locked
+      - name: checklist a11y (WCAG 2.2)
+        run: xvfb-run -a cargo test --locked checklist_a11y
 
   deb:
     name: deb
@@ -282,3 +284,28 @@ jobs:
             target/package/*.dmg
             target/package/*.zip
           if-no-files-found: error
+
+  # #99: em push de tag, publica os pacotes gerados na GitHub Release.
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, deb, rpm, appimage, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publicar na GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            dist/**/*.deb
+            dist/**/*.rpm
+            dist/**/*.AppImage
+            dist/**/*.zip
+            dist/**/*.dmg

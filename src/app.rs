@@ -2,7 +2,7 @@
 
 use crate::data::models::{
     BibliaError, Configuracoes, EscopoBusca, EstadoImportacao, FamiliaFonte, Paginacao,
-    ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_MAXIMO, LIMITE_BUSCA_PADRAO,
+    ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_MAXIMO,
 };
 use crate::data::service::SqliteBibliaService;
 use crate::{theme, ui, util};
@@ -58,6 +58,40 @@ fn mensagem_erro_banco(erro: &BibliaError) -> String {
         caminho_banco(),
         erro
     )
+}
+
+/// Detecta `prefers-reduced-motion` do SO sem dependências extras (#97).
+///
+/// Em Linux consulta `enable-animations` do GNOME; no macOS, a chave de
+/// animações do sistema. Falha/ausência = movimento permitido.
+fn detectar_reduce_motion_sistema() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(saida) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output()
+        {
+            let valor = String::from_utf8_lossy(&saida.stdout).to_ascii_lowercase();
+            if valor.contains("false") {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(saida) = std::process::Command::new("defaults")
+            .args(["read", "-g", "NSAutomaticWindowAnimationsEnabled"])
+            .output()
+        {
+            let valor = String::from_utf8_lossy(&saida.stdout).to_ascii_lowercase();
+            if valor.trim() == "0" {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 /// Detecta `prefers-color-scheme` sem dependências extras (#20).
@@ -284,7 +318,14 @@ pub struct BibliaApp {
     pub busca_resultados: Vec<ResultadoBusca>,
     pub busca_livro: Option<i64>,
     pub busca_testamento: Option<crate::data::models::Testamento>,
-    pub busca_exata: bool,
+    /// Modo de combinação dos termos (#96): todas, frase ou próximas.
+    pub busca_modo: crate::data::models::ModoBusca,
+    /// Janela (tokens) para `PalavrasProximas` (#96).
+    pub busca_distancia: u32,
+    /// Tecla do próximo capítulo (#97), remapeável e persistida.
+    pub atalho_proximo_capitulo: egui::Key,
+    /// Tecla do capítulo anterior (#97).
+    pub atalho_capitulo_anterior: egui::Key,
     pub busca_executada: bool,
     /// Página atual 1-based (#60 paginação).
     pub busca_pagina: u32,
@@ -429,14 +470,19 @@ impl BibliaApp {
             busca_resultados: Vec::new(),
             busca_livro: None,
             busca_testamento: None,
-            busca_exata: false,
+            busca_modo: crate::data::models::ModoBusca::default(),
+            busca_distancia: 5,
+            atalho_proximo_capitulo: egui::Key::from_name(&cfg.atalho_proximo_capitulo)
+                .unwrap_or(egui::Key::ArrowRight),
+            atalho_capitulo_anterior: egui::Key::from_name(&cfg.atalho_capitulo_anterior)
+                .unwrap_or(egui::Key::ArrowLeft),
             busca_executada: false,
             busca_pendente: None,
             busca_pagina: 1,
-            busca_limite: LIMITE_BUSCA_PADRAO,
+            busca_limite: cfg.busca_limite,
+            busca_escopo: crate::data::models::EscopoBusca::from_str(&cfg.busca_escopo),
             busca_total: 0,
             busca_total_paginas: 1,
-            busca_escopo: EscopoBusca::Versiculos,
             favoritos: Vec::new(),
             favoritos_termo: String::new(),
             anotacoes: Vec::new(),
@@ -449,7 +495,8 @@ impl BibliaApp {
             erro_inicial: erro_inicial.or(erro_inicial_dados),
             native_menu: crate::native_menu::NativeMenu::new(),
             native_menu_iniciado: false,
-            reduce_motion: cfg.reduce_motion,
+            // #97: respeita a preferência do SO além da configuração.
+            reduce_motion: cfg.reduce_motion || detectar_reduce_motion_sistema(),
             escala_global: cfg.escala_global.clamp(0.5, 3.0),
             scroll_pendente: false,
             foco_busca: false,
@@ -509,6 +556,9 @@ impl BibliaApp {
             }
             if cfg.notificacao_versiculo_dia {
                 app.notificar_versiculo_dia();
+            }
+            if cfg.notificacao_plano {
+                app.notificar_plano_do_dia();
             }
         }
 
@@ -766,6 +816,32 @@ impl BibliaApp {
             }
             Ok(None) => {}
             Err(erro) => self.avisar_falha_dados("buscar plano de exemplo", &erro),
+        }
+
+        // #94: plano custom de exemplo para a captura do editor visual.
+        let tem_custom = match self.db.planos() {
+            Ok(v) => v.iter().any(|p| !p.embutido),
+            Err(erro) => {
+                self.avisar_falha_dados("ler planos de exemplo", &erro);
+                false
+            }
+        };
+        if !tem_custom {
+            match self.db.criar_plano(
+                "Meu plano de exemplo",
+                Some("Plano custom para demonstração"),
+            ) {
+                Ok(id) => {
+                    for (dia, livro_id, capitulo) in [(1, 1, 1), (2, 1, 2), (3, 19, 1)] {
+                        if let Err(erro) = self.db.adicionar_plano_item(id, dia, livro_id, capitulo)
+                        {
+                            self.avisar_falha_dados("semear item do plano", &erro);
+                        }
+                    }
+                    self.ui.plano_sel = Some(id);
+                }
+                Err(erro) => self.avisar_falha_dados("semear plano custom", &erro),
+            }
         }
 
         // #90: capítulo de exemplo marcado como lido (sincroniza com planos).
@@ -1079,6 +1155,8 @@ impl BibliaApp {
         // `0` = sem limite (#60); clampa ao máximo.
         self.busca_limite = limite.min(LIMITE_BUSCA_MAXIMO);
         self.busca_pagina = 1;
+        // #96: persiste para a próxima sessão.
+        self.salvar_configuracao("busca_limite", &self.busca_limite.to_string());
         self.executar_busca();
     }
 
@@ -1086,6 +1164,8 @@ impl BibliaApp {
     pub fn set_busca_escopo(&mut self, escopo: crate::data::models::EscopoBusca) {
         self.busca_escopo = escopo;
         self.busca_pagina = 1;
+        // #96: persiste para a próxima sessão.
+        self.salvar_configuracao("busca_escopo", self.busca_escopo.as_str());
         self.executar_busca();
     }
 
@@ -1204,6 +1284,16 @@ impl BibliaApp {
     pub fn selecionar_plano(&mut self, plano_id: i64) {
         self.ui.plano_sel = Some(plano_id);
         self.ui.plano_confirmar_reinicio = false;
+        self.ui.plano_confirmar_remocao = false;
+        self.recarregar_itens_plano(plano_id);
+        if let Some(plano) = self.ui.planos.iter().find(|p| p.id == plano_id) {
+            self.ui.plano_nome_edit = plano.nome.clone();
+            self.ui.plano_novo_dia = self.ui.plano_dia_visivel.max(1);
+            if self.ui.plano_novo_livro.is_none() {
+                self.ui.plano_novo_livro = self.livros.first().map(|l| l.id);
+            }
+            self.ui.plano_novo_capitulo = self.ui.plano_novo_capitulo.max(1);
+        }
         match self.db.plano_hoje(plano_id) {
             Ok(Some(dia)) => {
                 self.ui.plano_dia_visivel = dia.dia;
@@ -1231,6 +1321,112 @@ impl BibliaApp {
             Ok(p) => self.ui.plano_progresso = Some(p),
             Err(erro) => self.avisar_falha_dados("calcular o progresso do plano", &erro),
         }
+    }
+
+    fn recarregar_itens_plano(&mut self, plano_id: i64) {
+        match self.db.plano_itens(plano_id, None) {
+            Ok(itens) => self.ui.plano_itens = itens,
+            Err(erro) => self.avisar_falha_dados("carregar os itens do plano", &erro),
+        }
+    }
+
+    /// Cria um plano custom vazio e o seleciona (#94).
+    pub fn plano_criar_custom(&mut self) {
+        let n = self.ui.planos.iter().filter(|p| !p.embutido).count() + 1;
+        let nome = format!("Meu plano {n}");
+        match self.db.criar_plano(&nome, None) {
+            Ok(id) => {
+                self.recarregar_planos();
+                self.selecionar_plano(id);
+                self.set_status("Plano criado. Adicione capítulos ao lado.");
+            }
+            Err(erro) => self.avisar_falha_dados("criar o plano", &erro),
+        }
+    }
+
+    /// Renomeia o plano custom selecionado (#94).
+    pub fn plano_renomear(&mut self) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.renomear_plano(id, &self.ui.plano_nome_edit) {
+            Ok(()) => {
+                self.set_status("Plano renomeado");
+                self.recarregar_planos();
+                self.selecionar_plano(id);
+            }
+            Err(erro) => self.avisar_falha_dados("renomear o plano", &erro),
+        }
+    }
+
+    /// Adiciona um capítulo ao plano custom selecionado (#94).
+    pub fn plano_adicionar_item(&mut self) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        let Some(livro_id) = self.ui.plano_novo_livro else {
+            self.set_status("Escolha um livro para adicionar.");
+            return;
+        };
+        match self.db.adicionar_plano_item(
+            id,
+            self.ui.plano_novo_dia.max(1),
+            livro_id,
+            self.ui.plano_novo_capitulo.max(1),
+        ) {
+            Ok(()) => {
+                self.set_status("Capítulo adicionado ao plano");
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("adicionar o capítulo ao plano", &erro),
+        }
+    }
+
+    /// Remove um capítulo do plano custom selecionado (#94).
+    pub fn plano_remover_item(&mut self, dia: i32, livro_id: i64, capitulo: i32) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.remover_plano_item(id, dia, livro_id, capitulo) {
+            Ok(()) => {
+                self.set_status("Capítulo removido do plano");
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("remover o capítulo do plano", &erro),
+        }
+    }
+
+    /// Remove o plano custom selecionado (#94).
+    pub fn plano_remover_custom(&mut self) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.remover_plano(id) {
+            Ok(()) => {
+                self.ui.plano_sel = None;
+                self.ui.plano_confirmar_remocao = false;
+                self.recarregar_planos();
+                self.set_status("Plano removido");
+            }
+            Err(erro) => self.avisar_falha_dados("remover o plano", &erro),
+        }
+    }
+
+    /// Remapeia e persiste as teclas de navegação entre capítulos (#97).
+    pub fn set_atalhos_leitura(&mut self, proximo: &str, anterior: &str) -> Result<(), String> {
+        let prox = egui::Key::from_name(proximo.trim())
+            .ok_or_else(|| format!("tecla desconhecida: “{proximo}”"))?;
+        let ant = egui::Key::from_name(anterior.trim())
+            .ok_or_else(|| format!("tecla desconhecida: “{anterior}”"))?;
+        if prox == ant {
+            return Err("as duas teclas precisam ser diferentes".into());
+        }
+        self.atalho_proximo_capitulo = prox;
+        self.atalho_capitulo_anterior = ant;
+        self.salvar_configuracao("atalho_proximo_capitulo", prox.name());
+        self.salvar_configuracao("atalho_capitulo_anterior", ant.name());
+        self.set_status("Atalhos de leitura atualizados");
+        Ok(())
     }
 
     /// Navega para o dia anterior do plano (#59).
@@ -1359,6 +1555,77 @@ impl BibliaApp {
         match arboard::Clipboard::new().and_then(|mut c| c.set_text(texto)) {
             Ok(()) => self.set_status("Versículo copiado"),
             Err(_) => self.set_status("Não foi possível acessar a área de transferência."),
+        }
+    }
+
+    /// Notifica no início os capítulos pendentes do plano do dia (#95).
+    ///
+    /// Só considera planos já iniciados (`inicio`) e agrupa tudo numa única
+    /// notificação. Best-effort: falha nativa vai para stderr, sem mascarar.
+    pub fn notificar_plano_do_dia(&mut self) {
+        let planos = match self.db.planos() {
+            Ok(v) => v,
+            Err(erro) => {
+                self.avisar_falha_dados("ler os planos de leitura", &erro);
+                return;
+            }
+        };
+        let mut avisos: Vec<String> = Vec::new();
+        for plano in planos.iter().filter(|p| p.inicio.is_some()) {
+            match self.db.plano_hoje(plano.id) {
+                Ok(Some(dia)) => {
+                    let pendentes = dia.itens.iter().filter(|i| !i.concluido).count();
+                    if pendentes > 0 {
+                        avisos.push(format!("{}: {pendentes} capítulo(s) hoje", plano.nome));
+                    }
+                }
+                Ok(None) => {}
+                Err(erro) => self.avisar_falha_dados("ler o dia do plano", &erro),
+            }
+        }
+        if avisos.is_empty() {
+            return;
+        }
+        let texto = avisos.join("\n");
+        self.set_status(format!("Plano de leitura: {}", avisos.join(" · ")));
+        if let Err(erro) = notify_rust::Notification::new()
+            .summary("Plano de leitura")
+            .body(&texto)
+            .show()
+        {
+            eprintln!("Bíblia Sagrada: notificação de plano falhou: {erro}");
+        }
+    }
+
+    /// Gera o `.ics` do plano selecionado e abre no aplicativo padrão (#95).
+    pub fn exportar_plano_ics(&mut self) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            self.set_status("Selecione um plano para exportar.");
+            return;
+        };
+        let conteudo = match self.db.plano_ics(plano_id) {
+            Ok(c) => c,
+            Err(erro) => {
+                self.avisar_falha_dados("gerar o .ics do plano", &erro);
+                return;
+            }
+        };
+        let pasta = std::env::temp_dir().join("biblia-sagrada-planos");
+        if let Err(erro) = std::fs::create_dir_all(&pasta) {
+            self.set_status(format!("Não foi possível criar a pasta do .ics: {erro}"));
+            return;
+        }
+        let caminho = pasta.join(format!("plano-{plano_id}.ics"));
+        if let Err(erro) = std::fs::write(&caminho, conteudo) {
+            self.set_status(format!("Não foi possível salvar o .ics: {erro}"));
+            return;
+        }
+        let destino = caminho.to_string_lossy().to_string();
+        match Self::abrir_externo(&destino) {
+            Ok(()) => self.set_status(format!("Plano exportado para {destino}")),
+            Err(erro) => self.set_status(format!(
+                "Plano salvo em {destino}, mas não foi possível abri-lo: {erro}"
+            )),
         }
     }
 
@@ -1574,11 +1841,12 @@ impl BibliaApp {
                 // Cai para a busca por texto; não mascara como "nada encontrado".
             }
         }
-        match self.db.buscar_paginado(
+        match self.db.buscar_paginado_modo(
             &termo,
             self.busca_livro,
             self.busca_testamento,
-            self.busca_exata,
+            self.busca_modo,
+            self.busca_distancia,
             self.busca_escopo,
             Paginacao::nova(self.busca_pagina, self.busca_limite),
         ) {
@@ -2231,10 +2499,13 @@ impl BibliaApp {
             && !self.seletor_livros;
         let sem_foco = ctx.memory(|m| m.focused().is_none());
         if sem_foco && sem_modais && self.pagina == Pagina::Biblia {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, self.atalho_proximo_capitulo))
+            {
                 self.proximo_capitulo();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+            if ctx
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, self.atalho_capitulo_anterior))
+            {
                 self.capitulo_anterior();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
@@ -2295,11 +2566,14 @@ impl BibliaApp {
             busca_resultados: Vec::new(),
             busca_livro: None,
             busca_testamento: None,
-            busca_exata: false,
+            busca_modo: crate::data::models::ModoBusca::default(),
+            busca_distancia: 5,
+            atalho_proximo_capitulo: egui::Key::ArrowRight,
+            atalho_capitulo_anterior: egui::Key::ArrowLeft,
             busca_executada: false,
             busca_pendente: None,
             busca_pagina: 1,
-            busca_limite: LIMITE_BUSCA_PADRAO,
+            busca_limite: crate::data::models::LIMITE_BUSCA_PADRAO,
             busca_total: 0,
             busca_total_paginas: 1,
             busca_escopo: EscopoBusca::Versiculos,
