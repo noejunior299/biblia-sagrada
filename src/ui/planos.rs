@@ -27,6 +27,9 @@ enum Acao {
     RemoverItem(i32, i64, i32),
     RemoverPlano,
     ExportarIcs,
+    AlternarPausa,
+    AlternarRepetir,
+    Mesclar,
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -252,9 +255,26 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Exportar .ics").clicked() {
                     acao = Some(Acao::ExportarIcs);
+                }
+                if plano.inicio.is_some() {
+                    let rotulo = if app.ui.plano_pausado {
+                        "Retomar plano"
+                    } else {
+                        "Pausar plano"
+                    };
+                    if ui.button(rotulo).clicked() {
+                        acao = Some(Acao::AlternarPausa);
+                    }
+                }
+                let mut repetir = app.ui.plano_repetir;
+                if ui.checkbox(&mut repetir, "Repetir ao concluir").changed() {
+                    acao = Some(Acao::AlternarRepetir);
+                }
+                if app.ui.plano_pausado {
+                    ui.label(egui::RichText::new("pausado").size(11.0).color(p.gold));
                 }
             });
 
@@ -338,6 +358,30 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             });
                         }
                     });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Mesclar");
+                    let nome_origem = app
+                        .ui
+                        .plano_mesclar_origem
+                        .and_then(|id| planos.iter().find(|p| p.id == id))
+                        .map(|p| p.nome.as_str())
+                        .unwrap_or("plano");
+                    egui::ComboBox::from_id_salt("plano-mesclar")
+                        .selected_text(nome_origem)
+                        .show_ui(ui, |ui| {
+                            for outro in planos.iter().filter(|p| Some(p.id) != selecionado) {
+                                ui.selectable_value(
+                                    &mut app.ui.plano_mesclar_origem,
+                                    Some(outro.id),
+                                    &outro.nome,
+                                );
+                            }
+                        });
+                    if ui.button("Mesclar no plano").clicked() {
+                        acao = Some(Acao::Mesclar);
+                    }
+                });
                 ui.add_space(6.0);
                 let rotulo_remover = if app.ui.plano_confirmar_remocao {
                     "Confirmar remoção"
@@ -385,6 +429,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
         Some(Acao::RemoverPlano) => app.plano_remover_custom(),
         Some(Acao::ExportarIcs) => app.exportar_plano_ics(),
+        Some(Acao::AlternarPausa) => app.plano_alternar_pausa(),
+        Some(Acao::AlternarRepetir) => app.plano_alternar_repetir(),
+        Some(Acao::Mesclar) => app.plano_mesclar(),
         None => {}
     }
 }

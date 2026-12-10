@@ -590,6 +590,10 @@ impl BibliaApp {
             if let Ok(referencia) = std::env::var("BIBLIA_DEMO_REFERENCIA") {
                 app.abrir_referencia(&referencia);
             }
+            // Gera o card PNG para a captura, sem abrir visualizador.
+            if std::env::var_os("BIBLIA_DEMO_CARD").is_some() {
+                app.gerar_card_versiculo_dia();
+            }
         }
 
         Ok(app)
@@ -842,6 +846,18 @@ impl BibliaApp {
                 }
                 Err(erro) => self.avisar_falha_dados("semear plano custom", &erro),
             }
+        }
+
+        // #103: tag de exemplo na primeira anotação.
+        match self.db.anotacoes() {
+            Ok(lista) => {
+                if let Some(a) = lista.first() {
+                    if let Err(erro) = self.db.adicionar_tag_anotacao(a.id, "fé") {
+                        self.avisar_falha_dados("semear tag de anotação", &erro);
+                    }
+                }
+            }
+            Err(erro) => self.avisar_falha_dados("ler anotações de exemplo", &erro),
         }
 
         // #90: capítulo de exemplo marcado como lido (sincroniza com planos).
@@ -1261,6 +1277,28 @@ impl BibliaApp {
         }
     }
 
+    /// Adiciona uma tag a uma anotação (#103).
+    pub fn adicionar_tag_anotacao(&mut self, anotacao_id: i64, tag: &str) {
+        match self.db.adicionar_tag_anotacao(anotacao_id, tag) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.set_status(format!("Tag “{}” adicionada à anotação", tag.trim()));
+            }
+            Err(erro) => self.avisar_falha_dados("adicionar a tag da anotação", &erro),
+        }
+    }
+
+    /// Remove uma tag de uma anotação (#103).
+    pub fn remover_tag_anotacao(&mut self, anotacao_id: i64, tag: &str) {
+        match self.db.remover_tag_anotacao(anotacao_id, tag) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.set_status(format!("Tag “{}” removida da anotação", tag.trim()));
+            }
+            Err(erro) => self.avisar_falha_dados("remover a tag da anotação", &erro),
+        }
+    }
+
     /// Carrega a lista de planos e seleciona o primeiro se necessário (#59).
     pub fn recarregar_planos(&mut self) {
         match self.db.planos() {
@@ -1286,6 +1324,29 @@ impl BibliaApp {
         self.ui.plano_confirmar_reinicio = false;
         self.ui.plano_confirmar_remocao = false;
         self.recarregar_itens_plano(plano_id);
+        match self.db.plano_pausado(plano_id) {
+            Ok(v) => self.ui.plano_pausado = v,
+            Err(erro) => self.avisar_falha_dados("ler o estado do plano", &erro),
+        }
+        match self.db.plano_repetir(plano_id) {
+            Ok(v) => self.ui.plano_repetir = v,
+            Err(erro) => self.avisar_falha_dados("ler a repetição do plano", &erro),
+        }
+        let outros: Vec<i64> = self
+            .ui
+            .planos
+            .iter()
+            .filter(|p| p.id != plano_id)
+            .map(|p| p.id)
+            .collect();
+        if !self
+            .ui
+            .plano_mesclar_origem
+            .map(|id| outros.contains(&id))
+            .unwrap_or(false)
+        {
+            self.ui.plano_mesclar_origem = outros.first().copied();
+        }
         if let Some(plano) = self.ui.planos.iter().find(|p| p.id == plano_id) {
             self.ui.plano_nome_edit = plano.nome.clone();
             self.ui.plano_novo_dia = self.ui.plano_dia_visivel.max(1);
@@ -1427,6 +1488,67 @@ impl BibliaApp {
         self.salvar_configuracao("atalho_capitulo_anterior", ant.name());
         self.set_status("Atalhos de leitura atualizados");
         Ok(())
+    }
+
+    /// Pausa/retoma o plano selecionado (#105).
+    pub fn plano_alternar_pausa(&mut self) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        let pausado = self.ui.plano_pausado;
+        let resultado = if pausado {
+            self.db.retomar_plano(id)
+        } else {
+            self.db.pausar_plano(id)
+        };
+        match resultado {
+            Ok(()) => {
+                self.set_status(if pausado {
+                    "Plano retomado"
+                } else {
+                    "Plano pausado"
+                });
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("alterar a pausa do plano", &erro),
+        }
+    }
+
+    /// Liga/desliga o reinício ao concluir (#105).
+    pub fn plano_alternar_repetir(&mut self) {
+        let Some(id) = self.ui.plano_sel else {
+            return;
+        };
+        let novo = !self.ui.plano_repetir;
+        match self.db.set_plano_repetir(id, novo) {
+            Ok(()) => {
+                self.ui.plano_repetir = novo;
+                self.set_status(if novo {
+                    "Plano vai repetir ao concluir"
+                } else {
+                    "Repetição do plano desligada"
+                });
+            }
+            Err(erro) => self.avisar_falha_dados("alterar a repetição do plano", &erro),
+        }
+    }
+
+    /// Mescla o plano escolhido no plano custom selecionado (#105).
+    pub fn plano_mesclar(&mut self) {
+        let Some(destino) = self.ui.plano_sel else {
+            return;
+        };
+        let Some(origem) = self.ui.plano_mesclar_origem else {
+            self.set_status("Escolha um plano para mesclar.");
+            return;
+        };
+        match self.db.mesclar_planos(destino, origem) {
+            Ok(n) => {
+                self.set_status(format!("{n} capítulo(s) mesclado(s) no plano"));
+                self.recarregar_planos();
+            }
+            Err(erro) => self.avisar_falha_dados("mesclar os planos", &erro),
+        }
     }
 
     /// Navega para o dia anterior do plano (#59).
@@ -1594,6 +1716,49 @@ impl BibliaApp {
             .show()
         {
             eprintln!("Bíblia Sagrada: notificação de plano falhou: {erro}");
+        }
+    }
+
+    /// Gera o card PNG do versículo do dia e devolve o caminho, sem abrir (#106).
+    pub fn gerar_card_versiculo_dia(&mut self) -> Option<std::path::PathBuf> {
+        let (versiculo, nome) = match self.db.versiculo_dia() {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                self.set_status("Não há versículo do dia disponível.");
+                return None;
+            }
+            Err(erro) => {
+                self.avisar_falha_dados("obter o versículo do dia", &erro);
+                return None;
+            }
+        };
+        let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
+        let pasta = std::env::temp_dir().join("biblia-sagrada-cards");
+        if let Err(erro) = std::fs::create_dir_all(&pasta) {
+            self.set_status(format!("Não foi possível criar a pasta do card: {erro}"));
+            return None;
+        }
+        let caminho = pasta.join("versiculo-do-dia.png");
+        match crate::data::card::gerar_card(&versiculo.texto, &referencia, &caminho) {
+            Ok(_) => Some(caminho),
+            Err(erro) => {
+                self.avisar_falha_dados("gerar o card do versículo do dia", &erro);
+                None
+            }
+        }
+    }
+
+    /// Gera o card PNG do versículo do dia e abre no aplicativo padrão (#106).
+    pub fn exportar_versiculo_dia_imagem(&mut self) {
+        let Some(caminho) = self.gerar_card_versiculo_dia() else {
+            return;
+        };
+        let destino = caminho.to_string_lossy().to_string();
+        match Self::abrir_externo(&destino) {
+            Ok(()) => self.set_status(format!("Card do versículo do dia salvo em {destino}")),
+            Err(erro) => self.set_status(format!(
+                "Card salvo em {destino}, mas não foi possível abri-lo: {erro}"
+            )),
         }
     }
 

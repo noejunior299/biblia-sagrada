@@ -80,6 +80,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui.add(egui::Button::new("Copiar para post").min_size(min)).clicked() {
                     app.copiar(versiculo.id);
                 }
+                if ui
+                    .add(egui::Button::new("Compartilhar como imagem").min_size(min))
+                    .clicked()
+                {
+                    app.exportar_versiculo_dia_imagem();
+                }
                 let fav = app.favoritos_ids.contains(&versiculo.id);
                 let rotulo = if fav { "Remover favorito" } else { "Favoritar" };
                 if ui.add(egui::Button::new(rotulo).min_size(min)).clicked() {
