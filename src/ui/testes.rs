@@ -39,12 +39,14 @@ fn desenhar_overlays(ctx: &egui::Context, app: &mut BibliaApp) {
 fn paginas_desenham_sem_panico() {
     let (ctx, mut app) = app_de_teste();
 
-    let paginas: [(Pagina, Desenho); 7] = [
+    let paginas: [(Pagina, Desenho); 9] = [
         (Pagina::Inicio, crate::ui::inicio::ui),
         (Pagina::Biblia, crate::ui::biblia::ui),
         (Pagina::Busca, crate::ui::busca::ui),
         (Pagina::Favoritos, crate::ui::favoritos::ui),
         (Pagina::Planos, crate::ui::planos::ui),
+        (Pagina::Anotacoes, crate::ui::anotacoes::ui),
+        (Pagina::VersiculoDia, crate::ui::versiculo_dia::ui),
         (Pagina::Configuracoes, crate::ui::configuracoes::ui),
         (Pagina::Historico, crate::ui::historico::ui),
     ];

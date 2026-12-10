@@ -22,6 +22,9 @@ pub struct EstadoUi {
     // ---- Anotações ----
     /// 0 = mais recentes, 1 = referência.
     pub anotacoes_ordem: u8,
+    /// Anotação com o campo de nova tag aberto (#103).
+    pub anotacao_tag_edicao: Option<i64>,
+    pub anotacao_tag_nova: String,
     // ---- Favoritos ----
     /// 0 = mais recentes, 1 = referência.
     pub favoritos_ordem: u8,
@@ -57,6 +60,12 @@ pub struct EstadoUi {
     pub plano_novo_capitulo: i32,
     pub plano_novo_dia: i32,
     pub plano_confirmar_remocao: bool,
+    /// Plano selecionado está pausado (#105).
+    pub plano_pausado: bool,
+    /// Plano selecionado repete ao concluir (#105).
+    pub plano_repetir: bool,
+    /// Plano escolhido para mesclar no selecionado (#105).
+    pub plano_mesclar_origem: Option<i64>,
     // ---- Atalhos de leitura (#97) ----
     pub atalho_proximo_texto: String,
     pub atalho_anterior_texto: String,
@@ -88,6 +97,8 @@ impl Default for EstadoUi {
             historico_ordem: 0,
             historico_confirmar_limpeza: false,
             anotacoes_ordem: 0,
+            anotacao_tag_edicao: None,
+            anotacao_tag_nova: String::new(),
             favoritos_ordem: 0,
             favoritos_cor: None,
             favoritos_tag: None,
@@ -107,6 +118,9 @@ impl Default for EstadoUi {
             plano_novo_capitulo: 1,
             plano_novo_dia: 1,
             plano_confirmar_remocao: false,
+            plano_pausado: false,
+            plano_repetir: false,
+            plano_mesclar_origem: None,
             atalho_proximo_texto: String::new(),
             atalho_anterior_texto: String::new(),
             seletor_termo: String::new(),

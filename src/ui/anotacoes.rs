@@ -134,6 +134,46 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .color(p.ink_soft),
         );
         ui.label(egui::RichText::new(conteudo).size(13.0).color(p.ink));
+        ui.horizontal_wrapped(|ui| {
+            for tag in &a.tags {
+                ui.label(
+                    egui::RichText::new(format!("#{tag}"))
+                        .size(11.0)
+                        .color(p.ink_soft),
+                );
+                if ui.small_button("x").clicked() {
+                    app.remover_tag_anotacao(anotacao_id, tag);
+                }
+            }
+            if app.ui.anotacao_tag_edicao == Some(anotacao_id) {
+                let mut texto_tag = std::mem::take(&mut app.ui.anotacao_tag_nova);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut texto_tag)
+                        .hint_text("nova tag")
+                        .desired_width(120.0),
+                );
+                app.ui.anotacao_tag_nova = texto_tag;
+                let pode = !app.ui.anotacao_tag_nova.trim().is_empty();
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .add_enabled(pode, egui::Button::new("Adicionar"))
+                    .clicked()
+                    || (enter && pode)
+                {
+                    let tag = app.ui.anotacao_tag_nova.trim().to_owned();
+                    app.adicionar_tag_anotacao(anotacao_id, &tag);
+                    app.ui.anotacao_tag_edicao = None;
+                    app.ui.anotacao_tag_nova.clear();
+                }
+                if ui.button("Cancelar").clicked() {
+                    app.ui.anotacao_tag_edicao = None;
+                    app.ui.anotacao_tag_nova.clear();
+                }
+            } else if ui.small_button("+ tag").clicked() {
+                app.ui.anotacao_tag_edicao = Some(anotacao_id);
+                app.ui.anotacao_tag_nova.clear();
+            }
+        });
         ui.horizontal(|ui| {
             if ui.button("Editar").clicked() {
                 app.editar_anotacao(versiculo_id, Some(anotacao_id));

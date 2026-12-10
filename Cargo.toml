@@ -21,6 +21,7 @@ thiserror = "2"
 dirs = "5"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+ab_glyph = "0.2"
 notify-rust = "4"
 
 muda = { version = "0.22", default-features = false }

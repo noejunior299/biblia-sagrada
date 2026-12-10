@@ -459,6 +459,9 @@ impl SqliteBibliaService {
             if versao < 3 {
                 migrar_v2_para_v3(&conn)?;
             }
+            if versao < 4 {
+                migrar_v3_para_v4(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
         // Planos embutidos offline (#59): idempotente; precisa de `livros`.
@@ -1120,6 +1123,51 @@ impl SqliteBibliaService {
         Ok(())
     }
 
+    /// Tags de uma anotação, ordem alfabética (#103).
+    pub fn tags_da_anotacao(&self, anotacao_id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.nome FROM anotacao_tags at              JOIN tags t ON t.id = at.tag_id              WHERE at.anotacao_id = ?1 ORDER BY t.nome",
+        )?;
+        let linhas = stmt.query_map(params![anotacao_id], |r| r.get::<_, String>(0))?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Adiciona uma tag a uma anotação (cria a tag se necessário, #103).
+    pub fn adicionar_tag_anotacao(&self, anotacao_id: i64, tag: &str) -> Result<()> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Ok(());
+        }
+        let existe: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM anotacoes WHERE id = ?1)",
+            params![anotacao_id],
+            |r| r.get(0),
+        )?;
+        if !existe {
+            return Err(BibliaError::Outro(format!(
+                "anotação {anotacao_id} não existe"
+            )));
+        }
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+            params![tag],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO anotacao_tags (anotacao_id, tag_id)              SELECT ?1, id FROM tags WHERE nome = ?2 COLLATE NOCASE",
+            params![anotacao_id, tag],
+        )?;
+        Ok(())
+    }
+
+    /// Remove uma tag de uma anotação; a tag permanece no catálogo (#103).
+    pub fn remover_tag_anotacao(&self, anotacao_id: i64, tag: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM anotacao_tags WHERE anotacao_id = ?1              AND tag_id = (SELECT id FROM tags WHERE nome = ?2 COLLATE NOCASE)",
+            params![anotacao_id, tag],
+        )?;
+        Ok(())
+    }
+
     pub fn is_favorito(&self, versiculo_id: i64) -> Result<bool> {
         let existe: i64 = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM favoritos WHERE versiculo_id = ?1)",
@@ -1248,9 +1296,37 @@ impl SqliteBibliaService {
         let Some(data_inicio) = parse_data(inicio) else {
             return 1;
         };
+        // #105: pausa congela o dia; `repetir` cicla ao passar do total.
+        let (pausado, pausado_em, repetir) = match self.estado_calendario_plano(plano.id) {
+            Ok(v) => v,
+            Err(erro) => {
+                eprintln!("Bíblia Sagrada: estado do plano indisponível: {erro}");
+                (false, None, false)
+            }
+        };
         let hoje = Local::now().date_naive();
-        let decorridos = (hoje - data_inicio).num_days();
-        (decorridos + 1).clamp(1, total as i64) as i32
+        let referencia = if pausado {
+            pausado_em.as_deref().and_then(parse_data).unwrap_or(hoje)
+        } else {
+            hoje
+        };
+        let decorridos = (referencia - data_inicio).num_days().max(0);
+        if repetir {
+            ((decorridos % total as i64) + 1) as i32
+        } else {
+            (decorridos + 1).clamp(1, total as i64) as i32
+        }
+    }
+
+    /// `(pausado, pausado_em, repetir)` do plano (#105).
+    fn estado_calendario_plano(&self, plano_id: i64) -> Result<(bool, Option<String>, bool)> {
+        self.conn
+            .query_row(
+                "SELECT pausado, pausado_em, repetir FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(Into::into)
     }
 
     /// Leitura de um dia específico (1-based). `None` se o plano não existe.
@@ -1406,7 +1482,7 @@ impl SqliteBibliaService {
         }
         let dias_concluidos = por_dia.values().filter(|(tot, conc)| tot == conc).count() as i64;
 
-        let streak = self.streak_plano(plano_id)?;
+        let streak = self.streak_plano(plano_id, dia_atual)?;
         Ok(Progresso {
             plano_id,
             dia_atual,
@@ -1420,29 +1496,35 @@ impl SqliteBibliaService {
         })
     }
 
-    /// Sequência de dias consecutivos (calendário local) com conclusões,
-    /// terminando hoje ou ontem. Usa `concluido_em`.
-    fn streak_plano(&self, plano_id: i64) -> Result<i64> {
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT substr(concluido_em, 1, 10) FROM plano_progresso WHERE plano_id = ?1",
-        )?;
-        let linhas = stmt.query_map(params![plano_id], |r| r.get::<_, String>(0))?;
-        let mut datas: std::collections::BTreeSet<NaiveDate> = std::collections::BTreeSet::new();
-        for l in linhas {
-            if let Some(d) = parse_data(&l?) {
-                datas.insert(d);
+    /// Sequência de dias consecutivos **do plano** concluídos por inteiro,
+    /// terminando no dia atual (ou no anterior, se o atual está incompleto).
+    /// Não usa datas de calendário (#105).
+    fn streak_plano(&self, plano_id: i64, dia_atual: i32) -> Result<i64> {
+        let itens = self.plano_itens(plano_id, None)?;
+        let mut por_dia: std::collections::BTreeMap<i32, (i64, i64)> =
+            std::collections::BTreeMap::new();
+        for item in &itens {
+            let e = por_dia.entry(item.dia).or_insert((0, 0));
+            e.0 += 1;
+            if item.concluido {
+                e.1 += 1;
             }
         }
-        let hoje = Local::now().date_naive();
-        let mut dia = if datas.contains(&hoje) {
-            hoje
+        let completa = |dia: i32| {
+            por_dia
+                .get(&dia)
+                .map(|(tot, conc)| tot == conc && *tot > 0)
+                .unwrap_or(false)
+        };
+        let mut dia = if completa(dia_atual) {
+            dia_atual
         } else {
-            hoje - chrono::Duration::days(1)
+            dia_atual - 1
         };
         let mut streak = 0i64;
-        while datas.contains(&dia) {
+        while dia >= 1 && completa(dia) {
             streak += 1;
-            dia -= chrono::Duration::days(1);
+            dia -= 1;
         }
         Ok(streak)
     }
@@ -1469,6 +1551,117 @@ impl SqliteBibliaService {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// `true` se o plano está pausado (#105).
+    pub fn plano_pausado(&self, plano_id: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT pausado FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| BibliaError::Outro(format!("plano {plano_id} não existe")))
+    }
+
+    /// `true` se o plano reinicia ao concluir (#105).
+    pub fn plano_repetir(&self, plano_id: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT repetir FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| BibliaError::Outro(format!("plano {plano_id} não existe")))
+    }
+
+    /// Liga/desliga o reinício automático ao concluir (#105).
+    pub fn set_plano_repetir(&self, plano_id: i64, repetir: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE planos_leitura SET repetir = ?1 WHERE id = ?2",
+            params![repetir, plano_id],
+        )?;
+        Ok(())
+    }
+
+    /// Pausa o plano: o dia atual congela até retomar (#105).
+    pub fn pausar_plano(&self, plano_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE planos_leitura SET pausado = 1, pausado_em = ?1              WHERE id = ?2 AND pausado = 0",
+            params![hoje_iso(), plano_id],
+        )?;
+        Ok(())
+    }
+
+    /// Retoma o plano deslocando `inicio` pelos dias pausados (#105).
+    pub fn retomar_plano(&self, plano_id: i64) -> Result<()> {
+        let linha: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT inicio, pausado_em FROM planos_leitura WHERE id = ?1",
+                params![plano_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((inicio, pausado_em)) = linha else {
+            return Err(BibliaError::Outro(format!("plano {plano_id} não existe")));
+        };
+        match (
+            inicio.as_deref().and_then(parse_data),
+            pausado_em.as_deref().and_then(parse_data),
+        ) {
+            (Some(inicio), Some(pausado_em)) => {
+                let dias = (Local::now().date_naive() - pausado_em).num_days().max(0);
+                let novo = inicio + chrono::Duration::days(dias);
+                self.conn.execute(
+                    "UPDATE planos_leitura SET inicio = ?1, pausado = 0, pausado_em = NULL                      WHERE id = ?2",
+                    params![novo.format("%Y-%m-%d").to_string(), plano_id],
+                )?;
+            }
+            _ => {
+                self.conn.execute(
+                    "UPDATE planos_leitura SET pausado = 0, pausado_em = NULL WHERE id = ?1",
+                    params![plano_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mescla os itens de `origem` no fim de `destino` (custom), #105.
+    ///
+    /// `origem` permanece intacta. Retorna quantos itens foram adicionados.
+    pub fn mesclar_planos(&self, destino: i64, origem: i64) -> Result<usize> {
+        if destino == origem {
+            return Err(BibliaError::Outro(
+                "não é possível mesclar um plano com ele mesmo".into(),
+            ));
+        }
+        let d = self
+            .plano(destino)?
+            .ok_or_else(|| BibliaError::Outro(format!("plano {destino} não existe")))?;
+        if d.embutido {
+            return Err(BibliaError::Outro(
+                "planos embutidos não podem ser editados".into(),
+            ));
+        }
+        if self.plano(origem)?.is_none() {
+            return Err(BibliaError::Outro(format!("plano {origem} não existe")));
+        }
+        let offset = d.total_dias;
+        let tx = self.conn.unchecked_transaction()?;
+        let adicionados = tx.execute(
+            "INSERT OR IGNORE INTO plano_itens (plano_id, dia, livro_id, capitulo)              SELECT ?1, dia + ?2, livro_id, capitulo FROM plano_itens WHERE plano_id = ?3",
+            params![destino, offset, origem],
+        )?;
+        tx.execute(
+            "UPDATE planos_leitura SET total_dias =              (SELECT COALESCE(MAX(dia), 0) FROM plano_itens WHERE plano_id = ?1) WHERE id = ?1",
+            params![destino],
+        )?;
+        tx.commit()?;
+        Ok(adicionados)
     }
 
     /// Cria um plano customizado (vazio, `total_dias = 0`, `embutido = false`).
@@ -1685,7 +1878,11 @@ impl SqliteBibliaService {
              ORDER BY a.atualizado_em DESC, a.id DESC",
         )?;
         let linhas = stmt.query_map([], |r| Ok(anotacao_de(r, 0)))?;
-        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+        let mut out = linhas.collect::<std::result::Result<Vec<_>, _>>()?;
+        for a in &mut out {
+            a.tags = self.tags_da_anotacao(a.id)?;
+        }
+        Ok(out)
     }
 
     pub fn anotacoes_versiculo(&self, versiculo_id: i64) -> Result<Vec<Anotacao>> {
@@ -1699,7 +1896,11 @@ impl SqliteBibliaService {
              ORDER BY a.criado_em DESC, a.id DESC",
         )?;
         let linhas = stmt.query_map(params![versiculo_id], |r| Ok(anotacao_de(r, 0)))?;
-        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+        let mut out = linhas.collect::<std::result::Result<Vec<_>, _>>()?;
+        for a in &mut out {
+            a.tags = self.tags_da_anotacao(a.id)?;
+        }
+        Ok(out)
     }
 
     pub fn salvar_anotacao(&self, versiculo_id: i64, titulo: &str, conteudo: &str) -> Result<()> {
@@ -2137,6 +2338,7 @@ impl SqliteBibliaService {
                     "capitulo": a.capitulo,
                     "versiculo_numero": a.versiculo_numero,
                     "texto": a.texto,
+                    "tags": a.tags,
                 })
             })
             .collect();
@@ -2249,26 +2451,45 @@ impl SqliteBibliaService {
     fn linhas_relatorio(&self) -> Result<Vec<String>> {
         let mut linhas = Vec::new();
         for favorito in self.favoritos()? {
+            let mut meta: Vec<String> = Vec::new();
+            if let Some(cor) = favorito.cor.as_deref() {
+                meta.push(format!("marcador: {cor}"));
+            }
+            if !favorito.tags.is_empty() {
+                meta.push(format!("tags: {}", favorito.tags.join(", ")));
+            }
+            let sufixo = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta.join(" · "))
+            };
             linhas.push(format!(
-                "{} — {}",
+                "{} — {}{}",
                 crate::util::referencia(
                     &favorito.abreviacao,
                     favorito.capitulo,
                     favorito.versiculo_numero
                 ),
-                favorito.texto
+                favorito.texto,
+                sufixo
             ));
         }
         for anotacao in self.anotacoes()? {
+            let sufixo = if anotacao.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [tags: {}]", anotacao.tags.join(", "))
+            };
             linhas.push(format!(
-                "{} — {}: {}",
+                "{} — {}: {}{}",
                 crate::util::referencia(
                     &anotacao.abreviacao,
                     anotacao.capitulo,
                     anotacao.versiculo_numero
                 ),
                 anotacao.titulo,
-                anotacao.conteudo
+                anotacao.conteudo,
+                sufixo
             ));
         }
         Ok(linhas)
@@ -2449,6 +2670,21 @@ impl SqliteBibliaService {
                     obj.get("atualizado_em").and_then(Value::as_str),
                 ],
             )?;
+            // #103: tags opcionais (retrocompatível com exports antigos).
+            let anotacao_id = tx.last_insert_rowid();
+            if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+                for tag in tags.iter().filter_map(Value::as_str) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+                        params![tag],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO anotacao_tags (anotacao_id, tag_id) \
+                         SELECT ?1, id FROM tags WHERE nome = ?2 COLLATE NOCASE",
+                        params![anotacao_id, tag],
+                    )?;
+                }
+            }
         }
 
         for (i, item) in lista(&documento, "historico")?.iter().enumerate() {
@@ -2927,6 +3163,7 @@ fn anotacao_de(r: &rusqlite::Row<'_>, base: usize) -> Anotacao {
         capitulo: r.get(base + 8).unwrap_or_default(),
         versiculo_numero: r.get(base + 9).unwrap_or_default(),
         texto: r.get(base + 10).unwrap_or_default(),
+        tags: Vec::new(),
     }
 }
 
@@ -4301,6 +4538,7 @@ mod testes {
             "plano_itens",
             "plano_progresso",
             "capitulos_lidos",
+            "anotacao_tags",
         ] {
             let n: i64 = s
                 .conn
@@ -4501,39 +4739,111 @@ mod testes {
     }
 
     #[test]
-    fn streak_dias_consecutivos() {
+    fn streak_conta_dias_do_plano() {
         let s = servico();
         let id = s.criar_plano("S", None).unwrap();
-        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
-        s.adicionar_plano_item(id, 2, 1, 2).unwrap();
-        s.adicionar_plano_item(id, 3, 1, 3).unwrap();
+        for dia in 1..=3 {
+            s.adicionar_plano_item(id, dia, 1, dia).unwrap();
+        }
+        // hoje é o dia 3 (início há 2 dias).
+        let inicio = (chrono::Local::now().date_naive() - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![inicio, id],
+            )
+            .unwrap();
         s.marcar_concluido(id, 1, 1, 1, true).unwrap();
         s.marcar_concluido(id, 2, 1, 2, true).unwrap();
+        assert_eq!(
+            s.progresso(id).unwrap().streak,
+            2,
+            "dias 1-2 completos, dia atual incompleto"
+        );
         s.marcar_concluido(id, 3, 1, 3, true).unwrap();
-        assert_eq!(s.progresso(id).unwrap().streak, 1, "todos hoje => streak 1");
-
-        // Inserir conclusões em dias consecutivos (ontem, anteontem).
-        let hoje = chrono::Local::now().date_naive();
-        let ontem = (hoje - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
-        let anteontem = (hoje - chrono::Duration::days(2))
-            .format("%Y-%m-%d")
-            .to_string();
-        s.conn
-            .execute(
-                "UPDATE plano_progresso SET concluido_em = ?1 WHERE plano_id = ?2 AND dia = 2",
-                params![format!("{ontem} 10:00:00"), id],
-            )
-            .unwrap();
-        s.conn
-            .execute(
-                "UPDATE plano_progresso SET concluido_em = ?1 WHERE plano_id = ?2 AND dia = 1",
-                params![format!("{anteontem} 10:00:00"), id],
-            )
-            .unwrap();
-        // hoje (dia3) + ontem (dia2) + anteontem (dia1) => streak 3.
         assert_eq!(s.progresso(id).unwrap().streak, 3);
+    }
+
+    #[test]
+    fn pausar_retomar_repetir_e_mesclar_planos() {
+        let s = servico();
+        let id = s.criar_plano("P", None).unwrap();
+        for dia in 1..=10 {
+            s.adicionar_plano_item(id, dia, 1, dia.min(3)).unwrap();
+        }
+        let quatro_atras = (chrono::Local::now().date_naive() - chrono::Duration::days(4))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![quatro_atras, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 5);
+
+        // Pausa: congela a referência. Simula pausa de 2 dias atrás.
+        s.pausar_plano(id).unwrap();
+        assert!(s.plano_pausado(id).unwrap());
+        let dois_atras = (chrono::Local::now().date_naive() - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET pausado_em = ?1 WHERE id = ?2",
+                params![dois_atras, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 3, "dia congelado");
+        // Retomar desloca o início pelos dias pausados e mantém o dia.
+        s.retomar_plano(id).unwrap();
+        assert!(!s.plano_pausado(id).unwrap());
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 3);
+        // Desmarcar a pausa de novo é idempotente.
+        s.retomar_plano(id).unwrap();
+
+        // Repetir: ciclo quando passa do total.
+        s.set_plano_repetir(id, true).unwrap();
+        assert!(s.plano_repetir(id).unwrap());
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![quatro_atras, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 5); // (4 % 10) + 1
+
+        // Mesclar um plano no outro.
+        let origem = s.criar_plano("O", None).unwrap();
+        s.adicionar_plano_item(origem, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(origem, 2, 1, 2).unwrap();
+        let adicionados = s.mesclar_planos(id, origem).unwrap();
+        assert_eq!(adicionados, 2);
+        assert_eq!(s.plano(id).unwrap().unwrap().total_dias, 12);
+        assert!(s.plano(origem).unwrap().unwrap().total_dias >= 2);
+        assert!(s.mesclar_planos(id, id).is_err());
+    }
+
+    #[test]
+    fn tags_em_anotacoes_e_relatorio() {
+        let s = servico();
+        s.salvar_anotacao(1, "Reflexão", "conteúdo").unwrap();
+        let id = s.anotacoes().unwrap()[0].id;
+        s.adicionar_tag_anotacao(id, "promessa").unwrap();
+        s.adicionar_tag_anotacao(id, "estudo").unwrap();
+        assert_eq!(s.anotacoes().unwrap()[0].tags, vec!["estudo", "promessa"]);
+        s.remover_tag_anotacao(id, "estudo").unwrap();
+        assert_eq!(s.anotacoes().unwrap()[0].tags, vec!["promessa"]);
+
+        // Relatório TXT/PDF com marcador e tags de favoritos.
+        s.toggle_favorito(1).unwrap();
+        s.definir_cor_favorito(1, Some("ouro")).unwrap();
+        s.adicionar_tag_favorito(1, "fé").unwrap();
+        let linhas = s.linhas_relatorio().unwrap();
+        assert!(linhas[0].contains("marcador: ouro"), "{:?}", linhas[0]);
+        assert!(linhas[0].contains("tags: fé"), "{:?}", linhas[0]);
     }
 
     #[test]
@@ -4911,6 +5221,39 @@ CREATE TABLE IF NOT EXISTS capitulos_lidos (
 
 fn migrar_v2_para_v3(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_V3_SQL)?;
+    Ok(())
+}
+
+/// Schema v4 (#103/#105): tags de anotações e estado dos planos.
+const SCHEMA_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS anotacao_tags (
+    anotacao_id INTEGER NOT NULL REFERENCES anotacoes(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (anotacao_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_anotacao_tags_tag ON anotacao_tags(tag_id);
+"#;
+
+fn migrar_v3_para_v4(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_V4_SQL)?;
+    for (coluna, sql) in [
+        (
+            "pausado",
+            "ALTER TABLE planos_leitura ADD COLUMN pausado INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "pausado_em",
+            "ALTER TABLE planos_leitura ADD COLUMN pausado_em TEXT;",
+        ),
+        (
+            "repetir",
+            "ALTER TABLE planos_leitura ADD COLUMN repetir INTEGER NOT NULL DEFAULT 0;",
+        ),
+    ] {
+        if !coluna_existe(conn, "planos_leitura", coluna)? {
+            conn.execute_batch(sql)?;
+        }
+    }
     Ok(())
 }
 
