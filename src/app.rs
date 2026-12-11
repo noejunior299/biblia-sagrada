@@ -571,6 +571,7 @@ impl BibliaApp {
                 match tema.trim().to_ascii_lowercase().as_str() {
                     "claro" | "light" => app.set_tema(Tema::Claro),
                     "escuro" | "dark" => app.set_tema(Tema::Escuro),
+                    "vidro" | "glass" => app.set_tema(Tema::Vidro),
                     _ => {}
                 }
             }
@@ -985,6 +986,8 @@ impl BibliaApp {
             Tema::Escuro => Tema::Claro,
             Tema::Sistema => Tema::Claro,
             Tema::AltoContraste => Tema::Claro,
+            // #113: alternar a partir do Vidro volta ao claro.
+            Tema::Vidro => Tema::Claro,
         };
         self.set_tema(proximo);
     }
@@ -2182,6 +2185,7 @@ impl BibliaApp {
             Tema::Escuro => "escuro",
             Tema::Sistema => "sistema",
             Tema::AltoContraste => "alto_contraste",
+            Tema::Vidro => "vidro",
         };
         self.salvar_configuracao("tema", valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();

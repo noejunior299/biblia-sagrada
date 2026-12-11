@@ -3398,6 +3398,7 @@ fn parse_tema(s: &str) -> Tema {
         "escuro" => Tema::Escuro,
         "sistema" => Tema::Sistema,
         "alto_contraste" | "alto-contraste" | "alto contraste" | "contraste" => Tema::AltoContraste,
+        "vidro" | "vidro_liquido" | "liquid_glass" | "glass" => Tema::Vidro,
         _ => Tema::Claro,
     }
 }
@@ -3426,6 +3427,7 @@ fn tema_para_str(t: Tema) -> &'static str {
         Tema::Escuro => "escuro",
         Tema::Sistema => "sistema",
         Tema::AltoContraste => "alto_contraste",
+        Tema::Vidro => "vidro",
     }
 }
 

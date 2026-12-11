@@ -6,6 +6,17 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.9]
+
+### Adicionado
+
+- Tema **Vidro líquido**: superfícies translúcidas sobre base azul-tinta e
+  cantos amplos (liquid glass).
+- Leitor interativo: brilho dourado ao passar o mouse sobre o versículo,
+  duplo clique abre a anotação e botão **Centralizar no versículo**.
+- Início interativa: card do versículo do dia com Copiar/Favoritar/
+  Compartilhar como imagem e CTA dourado em "Continuar leitura".
+
 ## [1.4.8]
 
 ### Adicionado

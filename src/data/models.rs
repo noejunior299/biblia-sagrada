@@ -270,6 +270,9 @@ pub enum Tema {
     /// Alto contraste (WCAG 1.4.6 / 1.4.11): texto e bordas com contraste
     /// elevado para baixa visão. Persistido como `alto_contraste`.
     AltoContraste,
+    /// Vidro líquido (#113): superfícies translúcidas sobre base profunda.
+    /// Persistido como `vidro`.
+    Vidro,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
