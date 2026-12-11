@@ -8,32 +8,32 @@ Codename: stable
 Architectures: amd64
 Components: main
 Description: Repositório APT do app Bíblia Sagrada
-Date: Wed, 09 Dec 2026 05:47:15 +0000
+Date: Fri, 11 Dec 2026 21:44:11 +0000
 MD5Sum:
- 4bb85dda3bfd60ade3cda0c61e273841              907 main/binary-amd64/Packages
- a2bafe07e5b206b837f982be10f9b566              599 main/binary-amd64/Packages.gz
+ 103c4581b1c2578952484fbf68131a9d              907 main/binary-amd64/Packages
+ dcb5054c555cc3afd9879a4ae52addad              599 main/binary-amd64/Packages.gz
 SHA1:
- 80325d0d38f8b3b8d8db8ff9adaaa5fd8c0f80b8              907 main/binary-amd64/Packages
- 7354d9c464664be0905d617415ebdad2ff479beb              599 main/binary-amd64/Packages.gz
+ 8661f7d398855595b6b3d648b770c34f55f126da              907 main/binary-amd64/Packages
+ 9dfe7f5a357b54856dbbf5266b3ffab582d47d89              599 main/binary-amd64/Packages.gz
 SHA256:
- f4aa93bb444a2b2d758781cbe32a40f431d6ea6f0bff852e6e5dde057d8876df              907 main/binary-amd64/Packages
- d0e8aee9e72e84fabfb30a9a5d7b29cb0b3f28785913a5d86b0e1e61c62ab451              599 main/binary-amd64/Packages.gz
+ aa69ae6af38aa1458b087f5d00634764e3371e50eb2026b52b013abb7d57b6d1              907 main/binary-amd64/Packages
+ a6fe5f556a5c9a178f022b1b6e735f258dd88d172a22ad955df1393b8416e04b              599 main/binary-amd64/Packages.gz
 SHA512:
- c7ca0800d030417fc0888cbee363f04e1de2b40cf8edbb06cce4863c57e71e3422a6f736a69ef4c4309257ebb521a693a78327a0e406e0ecd68e4287a8085fab              907 main/binary-amd64/Packages
- 715e06483fbeeae9c3d4917be4c548d19d02b185b286a8ac679ca17037d1739c9aa6996a6352256e092e3ea1883c6bcec8f9750d782ba3a8deec08179c9b500c              599 main/binary-amd64/Packages.gz
+ 81b8669b7efebcaedfee99802b93336a59eea458b4fb66062536b8516fd9acabd3099ac424b7d500f2b945d6f64604f832e85c90f7cd67e1c281eaa3ac242003              907 main/binary-amd64/Packages
+ 4c12e37ab8f60ad2d8336ddf426294e13bb7d55698e4fa063597e9d9be2a53004c596d4b0074299addf39f1c7112d956b46f11da8a27949c24bb7b2370a136f5              599 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEyCfs+5qhor37sR8ZyBz824+YxC0FAmsY62MACgkQyBz824+Y
-xC2wsw//Vr/Io3Jj9zZ9rN322je4VBsCiQVU0mjgZxAZhayb0qrKgUqvBlezgC1U
-+7yLgBLrYpEnSG4V1YA4r7OZp3H2CMNHCAcEzNO0pg7Wdu/d53qPnFV9zo8huJOd
-PQhppZsH8icpZUT90rwM9hyIgP+BdlpGOFR86jwGEUVcKT76QYQTAMaN9t9jkcqi
-7tHucmZfZdNaNRa9Nz6qy2AK8/aD6d7hjUeM4VtxpmWUQTeL0JiWemfyhygdM17D
-cc4AsX6Uyf1wb1fnMeyUvBDKB8FaazTBby6TSKJjTih4eOuKoCFmMo9P0I+Du4Tu
-JI+4DDlrnMpE1vsh9bSsniiB+bKEx3psmmBTVeuumf5qkM9rE1zlnfYYYJgtFdE7
-nprdw1tB5H0Up+Ronji1ImuX2Q67zwi8c4DLwrXRJ6ureh6RXo9LjX6V1jNZUw1A
-CRdEfN63U9WNAjnRzlCYoNILysJSUSKDRbc77vzwuwl3byKje/lqanj9Ju3uI4zX
-cSHXy+8tIyg4XtXqE5xHLHT3Ozthert+v/IP9UkVy58oSJSDbkLsqgAzcZUXoyjR
-IjbckceBFfilpGP1wOhS2UcFKxZ3cOEsQccFrK2kkI/VFXaHFVyupojMyD5v3PJ1
-XsypsAhaglETy6l5M1lRQy0HcITjCfYrtGwuPjCp/Cn0UCdme4M=
-=/3sx
+iQIzBAEBCgAdFiEEyCfs+5qhor37sR8ZyBz824+YxC0FAmscbqsACgkQyBz824+Y
+xC2Dhg//RHjWSm5MvxlR2YallR+ex6YXepNkDsaN9ZDmKHmwNzCTFgtSUx73Csfr
+qX1EnIIlNBLE/T+YZnlQidnd3o/DeJ3bHL7k6/EmXH7JkQt6WOc/yQZ61kq63NeF
+hRinHa5yawsgi3pt/flmrOLnxAT7/v6VPtu4F+n6Mtz2SY8a+QK5T6lrXIfoHcaN
+3OQq+3YD9cXVhvEOid4iX+1QpJbmO+ukjOpA8nIY0ps9Oilfx+Qkap41i7y5z8Hx
+C6WYdIzB+/WkN0dXhoa05mzZ/uK/b7lvW65VaQHNjH0cIAfouK4fzv+c7GM7+nAE
+eudZhPpCRmL56sXXS+iHKjOJK69pIYqNFdSxorhKPBEI/6uzqtBX4mRx0QqXJ5aT
+4Cc+dFZeMrEu+tDFqi73yaJAnTILw+b1U0vIu+fWavOW8dUPAeW6lEPAgKuuTsui
+K5jPouqU7qPoFy2n3cDXWYEmrsjuSHJQoi/nXHcBgp67yxm2bullVMuh8wVfU3q0
+HW/FU0u/5V+Dk4SyGCmqqCYERwJj3mrEl3ytLLSG0mgPrTIVdipjmOaffvlS8wcS
+YQvI9Fggz56OusWPDKUe6NXiewnsFC7C9o4nI/cJ3DkS/1itbj5MnXuEmeo0PIdc
+RqHr9FYW0EsF72+Rs0Wpr5MaKOYA4v17VtyDMjo+pG0TalvfA/8=
+=PPK4
 -----END PGP SIGNATURE-----
