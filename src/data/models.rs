@@ -14,7 +14,7 @@ pub const VERSAO_EXPORTACAO: u32 = 2;
 ///
 /// Versão 1: schema original. Versão 2 (issues #58/#59): `favoritos.cor`,
 /// `tags`, `favorito_tags`, `planos_leitura`, `plano_itens`, `plano_progresso`.
-pub const VERSAO_SCHEMA: i32 = 4;
+pub const VERSAO_SCHEMA: i32 = 5;
 
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,23 @@ pub struct Favorito {
     pub cor: Option<String>,
     /// Etiquetas/tags associadas ao favorito (ordem alfabética).
     pub tags: Vec<String>,
+}
+
+/// Marcador por trecho (#108): destaque de um intervalo de versículos de um
+/// capítulo, com cor opcional da paleta e nota livre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarcadorTrecho {
+    pub id: i64,
+    pub livro_id: i64,
+    pub livro_nome: String,
+    pub abreviacao: String,
+    pub capitulo: i32,
+    pub versiculo_inicio: i32,
+    pub versiculo_fim: i32,
+    /// Slug da cor do marcador (`theme::CORES_MARCADOR`); `None` = sem cor.
+    pub cor: Option<String>,
+    pub nota: String,
+    pub criado_em: String,
 }
 
 /// Filtro por cor de favorito (issue #58).

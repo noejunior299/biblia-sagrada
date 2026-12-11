@@ -15,6 +15,8 @@ enum BibliaAcao {
     ToggleFavorito(i64),
     Copiar(i64),
     Anotar(i64),
+    SalvarTrecho,
+    RemoverTrecho(i64),
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -111,6 +113,81 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 );
                 ui.add_space(24.0);
 
+                // #108: painel de marcador por trecho.
+                ui.label(
+                    egui::RichText::new("Marcador por trecho")
+                        .strong()
+                        .color(p.ink),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let maximo = n_versiculos.max(1) as i32;
+                    ui.label("De");
+                    ui.add(
+                        egui::DragValue::new(&mut app.ui.trecho_inicio)
+                            .range(1..=maximo)
+                            .speed(0.0),
+                    );
+                    ui.label("até");
+                    ui.add(
+                        egui::DragValue::new(&mut app.ui.trecho_fim)
+                            .range(1..=maximo)
+                            .speed(0.0),
+                    );
+                    let rotulo_cor = app
+                        .ui
+                        .trecho_cor
+                        .as_deref()
+                        .and_then(theme::rotulo_marcador)
+                        .unwrap_or("Sem cor");
+                    egui::ComboBox::from_id_salt("biblia-trecho-cor")
+                        .selected_text(rotulo_cor)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut app.ui.trecho_cor, None, "Sem cor");
+                            for (slug, rotulo, _) in theme::CORES_MARCADOR {
+                                ui.selectable_value(
+                                    &mut app.ui.trecho_cor,
+                                    Some((*slug).to_string()),
+                                    rotulo,
+                                );
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.ui.trecho_nota)
+                            .hint_text("Nota (opcional)")
+                            .desired_width(180.0),
+                    );
+                    if theme::botao_primario(ui, "Salvar trecho", &p).clicked() {
+                        acao = Some(BibliaAcao::SalvarTrecho);
+                    }
+                });
+                for trecho in app.marcadores_trecho.clone() {
+                    ui.horizontal(|ui| {
+                        let rotulo = format!(
+                            "{} {}:{}–{}",
+                            trecho.abreviacao,
+                            trecho.capitulo,
+                            trecho.versiculo_inicio,
+                            trecho.versiculo_fim
+                        );
+                        ui.label(egui::RichText::new(rotulo).color(p.gold));
+                        if !trecho.nota.is_empty() {
+                            ui.label(egui::RichText::new(trecho.nota.clone()).color(p.ink_soft));
+                        }
+                        if theme::botao_acao(
+                            ui,
+                            "Remover",
+                            "Remover este marcador por trecho",
+                            p.wine,
+                            &p,
+                        )
+                        .clicked()
+                        {
+                            acao = Some(BibliaAcao::RemoverTrecho(trecho.id));
+                        }
+                    });
+                }
+                ui.add_space(18.0);
+
                 // Leitura sem mutar `app` dentro do laço; ações adiadas.
                 for v in app.versiculos.clone() {
                     let favorito = app.favoritos_ids.contains(&v.id);
@@ -144,12 +221,20 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             let numero = v.numero;
                             // #81: fundo suave com a cor do marcador do
                             // favorito, se houver; sem marcador nada muda.
-                            let marcador = app
+                            let marcador_favorito = app
                                 .favoritos
                                 .iter()
                                 .find(|f| f.versiculo_id == v.id)
                                 .and_then(|f| f.cor.as_deref())
                                 .and_then(theme::cor_marcador);
+                            // #108: trecho (intervalo) tem precedência.
+                            let marcador_trecho = app
+                                .marcadores_trecho
+                                .iter()
+                                .find(|t| numero >= t.versiculo_inicio && numero <= t.versiculo_fim)
+                                .and_then(|t| t.cor.as_deref())
+                                .and_then(theme::cor_marcador);
+                            let marcador = marcador_trecho.or(marcador_favorito);
                             let mut texto_versiculo = egui::RichText::new(&v.texto)
                                 .font(egui::FontId::new(
                                     tamanho,
@@ -183,6 +268,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     })
                             {
                                 app.versiculo_sel = Some(numero);
+                                app.ui.trecho_inicio = numero;
+                                app.ui.trecho_fim = numero;
                             }
                             ui.add_space(4.0);
 
@@ -300,6 +387,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         Some(BibliaAcao::ToggleFavorito(id)) => app.toggle_favorito(id),
         Some(BibliaAcao::Copiar(id)) => app.copiar(id),
         Some(BibliaAcao::Anotar(id)) => app.editar_anotacao(id, None),
+        Some(BibliaAcao::SalvarTrecho) => app.salvar_marcador_trecho_atual(),
+        Some(BibliaAcao::RemoverTrecho(id)) => app.remover_marcador_trecho(id),
         None => {}
     }
 }

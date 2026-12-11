@@ -25,9 +25,10 @@ use serde_json::{json, Value};
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, CorFiltro, EscopoBusca, Estatisticas, FamiliaFonte,
-    Favorito, Historico, HistoricoVersiculo, Livro, ModoBusca, OrdenarFavoritos, Paginacao,
-    PlanoDia, PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result, ResultadoBusca,
-    ResultadoPagina, TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
+    Favorito, Historico, HistoricoVersiculo, Livro, MarcadorTrecho, ModoBusca, OrdenarFavoritos,
+    Paginacao, PlanoDia, PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result,
+    ResultadoBusca, ResultadoPagina, TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO,
+    VERSAO_SCHEMA,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -461,6 +462,9 @@ impl SqliteBibliaService {
             }
             if versao < 4 {
                 migrar_v3_para_v4(&conn)?;
+            }
+            if versao < 5 {
+                migrar_v4_para_v5(&conn)?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
@@ -1064,6 +1068,123 @@ impl SqliteBibliaService {
             )
             .optional()?;
         Ok(cor.flatten())
+    }
+
+    /// Cria um marcador por trecho (#108), validando o intervalo contra o
+    /// capítulo. Devolve o id criado.
+    pub fn criar_marcador_trecho(
+        &self,
+        livro_id: i64,
+        capitulo: i32,
+        versiculo_inicio: i32,
+        versiculo_fim: i32,
+        cor: Option<&str>,
+        nota: &str,
+    ) -> Result<i64> {
+        if capitulo < 1 || versiculo_inicio < 1 || versiculo_fim < versiculo_inicio {
+            return Err(BibliaError::Outro(format!(
+                "intervalo inválido: versículos {versiculo_inicio}–{versiculo_fim} do capítulo {capitulo}"
+            )));
+        }
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM versiculos WHERE livro_id = ?1 AND capitulo = ?2",
+            params![livro_id, capitulo],
+            |r| r.get(0),
+        )?;
+        if total == 0 {
+            return Err(BibliaError::Outro(format!(
+                "livro {livro_id}, capítulo {capitulo}: nenhum versículo encontrado"
+            )));
+        }
+        if versiculo_fim as i64 > total {
+            return Err(BibliaError::Outro(format!(
+                "versículo {versiculo_fim} além do fim do capítulo {capitulo} ({total} versículos)"
+            )));
+        }
+        let cor = cor.map(str::trim).filter(|c| !c.is_empty());
+        self.conn.execute(
+            "INSERT INTO marcadores_trecho \
+             (livro_id, capitulo, versiculo_inicio, versiculo_fim, cor, nota) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                livro_id,
+                capitulo,
+                versiculo_inicio,
+                versiculo_fim,
+                cor,
+                nota.trim()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Marcadores por trecho de um capítulo (#108), por posição.
+    pub fn marcadores_trecho_capitulo(
+        &self,
+        livro_id: i64,
+        capitulo: i32,
+    ) -> Result<Vec<MarcadorTrecho>> {
+        self.marcadores_trecho_query(Some((livro_id, capitulo)))
+    }
+
+    /// Todos os marcadores por trecho (#108), para exportação.
+    pub fn marcadores_trecho_todos(&self) -> Result<Vec<MarcadorTrecho>> {
+        self.marcadores_trecho_query(None)
+    }
+
+    fn marcadores_trecho_query(&self, filtro: Option<(i64, i32)>) -> Result<Vec<MarcadorTrecho>> {
+        let sql = "SELECT m.id, m.livro_id, l.nome, l.abreviacao, m.capitulo, \
+                   m.versiculo_inicio, m.versiculo_fim, m.cor, m.nota, m.criado_em \
+                   FROM marcadores_trecho m                    JOIN livros l ON l.id = m.livro_id";
+        let (sql, ordenacao) = match filtro {
+            Some(_) => (
+                format!("{sql} WHERE m.livro_id = ?1 AND m.capitulo = ?2"),
+                " ORDER BY m.versiculo_inicio, m.id",
+            ),
+            None => (
+                sql.to_string(),
+                " ORDER BY m.livro_id, m.capitulo, m.versiculo_inicio, m.id",
+            ),
+        };
+        let sql = format!("{sql}{ordenacao}");
+        let montar = |r: &rusqlite::Row<'_>| -> rusqlite::Result<MarcadorTrecho> {
+            Ok(MarcadorTrecho {
+                id: r.get(0)?,
+                livro_id: r.get(1)?,
+                livro_nome: r.get(2)?,
+                abreviacao: r.get(3)?,
+                capitulo: r.get(4)?,
+                versiculo_inicio: r.get(5)?,
+                versiculo_fim: r.get(6)?,
+                cor: r.get(7)?,
+                nota: r.get(8)?,
+                criado_em: r.get(9)?,
+            })
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let linhas: Vec<MarcadorTrecho> = match filtro {
+            Some((livro_id, capitulo)) => stmt
+                .query_map(params![livro_id, capitulo], montar)?
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map([], montar)?
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+        };
+        Ok(linhas)
+    }
+
+    /// Remove um marcador por trecho (#108).
+    pub fn remover_marcador_trecho(&self, marcador_id: i64) -> Result<()> {
+        let removidos = self.conn.execute(
+            "DELETE FROM marcadores_trecho WHERE id = ?1",
+            params![marcador_id],
+        )?;
+        if removidos == 0 {
+            return Err(BibliaError::Outro(format!(
+                "marcador por trecho {marcador_id} não existe"
+            )));
+        }
+        Ok(())
     }
 
     /// Lista todas as tags conhecidas, ordem alfabética. (#58)
@@ -2380,6 +2501,7 @@ impl SqliteBibliaService {
             "anotacoes": anotacoes,
             "historico": historico,
             "historico_versiculos": historico_versiculos,
+            "marcadores_trecho": self.exportar_marcadores_trecho()?,
             "planos_leitura": self.exportar_planos()?,
             "configuracoes": {
                 "tema": tema_para_str(cfg.tema),
@@ -2396,6 +2518,28 @@ impl SqliteBibliaService {
         let conteudo = serde_json::to_string_pretty(&documento)?;
         std::fs::write(caminho, conteudo)?;
         Ok(())
+    }
+
+    /// Marcadores por trecho para exportação (#108).
+    fn exportar_marcadores_trecho(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .marcadores_trecho_todos()?
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "livro_id": t.livro_id,
+                    "livro_nome": t.livro_nome,
+                    "abreviacao": t.abreviacao,
+                    "capitulo": t.capitulo,
+                    "versiculo_inicio": t.versiculo_inicio,
+                    "versiculo_fim": t.versiculo_fim,
+                    "cor": t.cor,
+                    "nota": t.nota,
+                    "criado_em": t.criado_em,
+                })
+            })
+            .collect())
     }
 
     /// Planos de leitura + itens + progresso para exportação (#59).
@@ -2489,6 +2633,31 @@ impl SqliteBibliaService {
                 ),
                 anotacao.titulo,
                 anotacao.conteudo,
+                sufixo
+            ));
+        }
+        // #108: marcadores por trecho.
+        for trecho in self.marcadores_trecho_todos()? {
+            let mut meta: Vec<String> = Vec::new();
+            if let Some(cor) = trecho.cor.as_deref() {
+                meta.push(format!("marcador: {cor}"));
+            }
+            if !trecho.nota.trim().is_empty() {
+                meta.push(format!("nota: {}", trecho.nota.trim()));
+            }
+            let sufixo = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta.join(" · "))
+            };
+            linhas.push(format!(
+                "{}–{} — trecho{}",
+                crate::util::referencia(
+                    &trecho.abreviacao,
+                    trecho.capitulo,
+                    trecho.versiculo_inicio
+                ),
+                trecho.versiculo_fim,
                 sufixo
             ));
         }
@@ -2598,6 +2767,7 @@ impl SqliteBibliaService {
         tx.execute("DELETE FROM anotacoes", [])?;
         tx.execute("DELETE FROM historico_leitura", [])?;
         tx.execute("DELETE FROM historico_versiculos", [])?;
+        tx.execute("DELETE FROM marcadores_trecho", [])?;
 
         for (i, item) in lista(&documento, "favoritos")?.iter().enumerate() {
             let ctx = format!("favoritos[{i}]");
@@ -2685,6 +2855,54 @@ impl SqliteBibliaService {
                     )?;
                 }
             }
+        }
+
+        // #108: marcadores por trecho; ausente em exports antigos => nenhum.
+        for (i, item) in lista(&documento, "marcadores_trecho")?.iter().enumerate() {
+            let ctx = format!("marcadores_trecho[{i}]");
+            let obj = item
+                .as_object()
+                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+            let livro_id = campo_id(obj, "livro_id", &ctx)?;
+            let capitulo = campo_id(obj, "capitulo", &ctx)?;
+            let inicio = campo_id(obj, "versiculo_inicio", &ctx)?;
+            let fim = campo_id(obj, "versiculo_fim", &ctx)?;
+            if capitulo < 1 || inicio < 1 || fim < inicio {
+                return Err(BibliaError::Outro(format!(
+                    "{ctx}: intervalo inválido {inicio}–{fim} no capítulo {capitulo}"
+                )));
+            }
+            let existe: i64 = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                params![livro_id],
+                |r| r.get(0),
+            )?;
+            if existe == 0 {
+                return Err(BibliaError::Outro(format!(
+                    "{ctx}: livro {livro_id} não existe"
+                )));
+            }
+            let cor = obj
+                .get("cor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty());
+            let nota = obj.get("nota").and_then(Value::as_str).unwrap_or("");
+            tx.execute(
+                "INSERT OR REPLACE INTO marcadores_trecho \
+                 (id, livro_id, capitulo, versiculo_inicio, versiculo_fim, cor, nota, criado_em) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, CURRENT_TIMESTAMP))",
+                params![
+                    obj.get("id").and_then(Value::as_i64),
+                    livro_id,
+                    capitulo,
+                    inicio,
+                    fim,
+                    cor,
+                    nota,
+                    obj.get("criado_em").and_then(Value::as_str),
+                ],
+            )?;
         }
 
         for (i, item) in lista(&documento, "historico")?.iter().enumerate() {
@@ -4539,6 +4757,7 @@ mod testes {
             "plano_progresso",
             "capitulos_lidos",
             "anotacao_tags",
+            "marcadores_trecho",
         ] {
             let n: i64 = s
                 .conn
@@ -4764,6 +4983,41 @@ mod testes {
         );
         s.marcar_concluido(id, 3, 1, 3, true).unwrap();
         assert_eq!(s.progresso(id).unwrap().streak, 3);
+    }
+
+    #[test]
+    fn marcadores_trecho_crud_validacao_e_exportacao() {
+        let s = servico();
+        let id = s
+            .criar_marcador_trecho(1, 1, 1, 3, Some("ouro"), "criação")
+            .unwrap();
+        let lista = s.marcadores_trecho_capitulo(1, 1).unwrap();
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].versiculo_inicio, 1);
+        assert_eq!(lista[0].versiculo_fim, 3);
+        assert_eq!(lista[0].cor.as_deref(), Some("ouro"));
+        assert_eq!(lista[0].nota, "criação");
+        // Intervalo inválido e além do capítulo.
+        assert!(s.criar_marcador_trecho(1, 1, 5, 2, None, "").is_err());
+        assert!(s.criar_marcador_trecho(1, 1, 1, 9999, None, "").is_err());
+        assert!(s.criar_marcador_trecho(9999, 1, 1, 1, None, "").is_err());
+        // Relatório TXT/PDF menciona o trecho.
+        assert!(s
+            .linhas_relatorio()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("1,1–3") && l.contains("trecho")));
+        // Export/import preserva (e importar restaura após remover).
+        let caminho = std::env::temp_dir().join("biblia-sagrada-trechos-teste.json");
+        s.exportar(&caminho).unwrap();
+        let conteudo = std::fs::read_to_string(&caminho).unwrap();
+        assert!(conteudo.contains("marcadores_trecho"));
+        s.remover_marcador_trecho(id).unwrap();
+        assert!(s.marcadores_trecho_capitulo(1, 1).unwrap().is_empty());
+        s.importar(&caminho).unwrap();
+        assert_eq!(s.marcadores_trecho_capitulo(1, 1).unwrap().len(), 1);
+        assert!(s.remover_marcador_trecho(999_999).is_err());
+        let _ = std::fs::remove_file(&caminho);
     }
 
     #[test]
@@ -5233,6 +5487,28 @@ CREATE TABLE IF NOT EXISTS anotacao_tags (
 );
 CREATE INDEX IF NOT EXISTS idx_anotacao_tags_tag ON anotacao_tags(tag_id);
 "#;
+
+/// Schema v5 (#108): marcadores por trecho do leitor.
+const SCHEMA_V5_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS marcadores_trecho (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    livro_id INTEGER NOT NULL REFERENCES livros(id),
+    capitulo INTEGER NOT NULL,
+    versiculo_inicio INTEGER NOT NULL,
+    versiculo_fim INTEGER NOT NULL,
+    cor TEXT,
+    nota TEXT NOT NULL DEFAULT '',
+    criado_em DATETIME DEFAULT CURRENT_TIMESTAMP,
+    CHECK (versiculo_inicio >= 1 AND versiculo_fim >= versiculo_inicio)
+);
+CREATE INDEX IF NOT EXISTS idx_marcadores_trecho_capitulo
+    ON marcadores_trecho(livro_id, capitulo);
+"#;
+
+fn migrar_v4_para_v5(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_V5_SQL)?;
+    Ok(())
+}
 
 fn migrar_v3_para_v4(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_V4_SQL)?;

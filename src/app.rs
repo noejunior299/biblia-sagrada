@@ -314,6 +314,8 @@ pub struct BibliaApp {
     /// Capítulo aberto marcado como lido (#90); sincroniza com os planos.
     pub capitulo_lido: bool,
     pub favoritos_ids: Vec<i64>,
+    /// Marcadores por trecho do capítulo atual (#108).
+    pub marcadores_trecho: Vec<crate::data::models::MarcadorTrecho>,
     pub busca_termo: String,
     pub busca_resultados: Vec<ResultadoBusca>,
     pub busca_livro: Option<i64>,
@@ -466,6 +468,7 @@ impl BibliaApp {
             versiculos: Vec::new(),
             capitulo_lido: false,
             favoritos_ids: Vec::new(),
+            marcadores_trecho: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
             busca_livro: None,
@@ -632,12 +635,21 @@ impl BibliaApp {
         let texto = format!("{referencia} — {trecho}");
         // Notificação nativa é best-effort, MAS o erro não é `let _ = Result`
         // (#53): sem mascarar, sinalizamos sem sobrescrever o aviso in-app.
-        if let Err(erro) = notify_rust::Notification::new()
-            .summary("Versículo do dia")
-            .body(&texto)
-            .show()
-        {
+        if let Err(erro) = notificar_sistema("Versículo do dia", &texto) {
             eprintln!("Bíblia Sagrada: notificação nativa falhou: {erro}");
+        }
+    }
+
+    /// Botão "Testar notificação" das Configurações (#109).
+    pub fn testar_notificacao(&mut self) {
+        match notificar_sistema(
+            "Bíblia Sagrada",
+            "Notificação de teste: versículo do dia e plano de leitura funcionando.",
+        ) {
+            Ok(()) => self.set_status("Notificação de teste enviada."),
+            Err(erro) => self.set_status(format!(
+                "Não foi possível enviar a notificação de teste: {erro}"
+            )),
         }
     }
 
@@ -860,6 +872,25 @@ impl BibliaApp {
             Err(erro) => self.avisar_falha_dados("ler anotações de exemplo", &erro),
         }
 
+        // #108: trecho de exemplo (Gênesis 1:1–3) para as capturas.
+        match self.db.marcadores_trecho_todos() {
+            Ok(v) => {
+                if v.is_empty() {
+                    if let Err(erro) = self.db.criar_marcador_trecho(
+                        1,
+                        1,
+                        1,
+                        3,
+                        Some("ouro"),
+                        "A criação de todas as coisas",
+                    ) {
+                        self.avisar_falha_dados("semear trecho de exemplo", &erro);
+                    }
+                }
+            }
+            Err(erro) => self.avisar_falha_dados("ler trechos de exemplo", &erro),
+        }
+
         // #90: capítulo de exemplo marcado como lido (sincroniza com planos).
         if let Some(salmos) = self.livros.iter().find(|l| l.abreviacao == "Sl") {
             if let Err(erro) = self.db.marcar_capitulo_lido(salmos.id, 117, true) {
@@ -1019,6 +1050,9 @@ impl BibliaApp {
         }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
         self.capitulo_lido = self.db.capitulo_lido(livro.id, self.capitulo)?;
+        self.marcadores_trecho = self
+            .db
+            .marcadores_trecho_capitulo(livro.id, self.capitulo)?;
         // Capítulo novo: fecha o painel de referências cruzadas (#57).
         self.referencias_cruzadas_versiculo = None;
         self.referencias_cruzadas.clear();
@@ -1217,6 +1251,59 @@ impl BibliaApp {
     pub fn recarregar_colecoes_avisando(&mut self) {
         if let Err(erro) = self.recarregar_colecoes() {
             self.avisar_falha_dados("carregar favoritos e anotações", &erro);
+        }
+    }
+
+    /// Salva o trecho configurado no painel do leitor (#108).
+    pub fn salvar_marcador_trecho_atual(&mut self) {
+        let Some(livro) = self.livro_atual().cloned() else {
+            self.set_status("Nenhum capítulo aberto para marcar o trecho.");
+            return;
+        };
+        let inicio = self.ui.trecho_inicio;
+        let fim = self.ui.trecho_fim;
+        let cor = self.ui.trecho_cor.clone();
+        let nota = self.ui.trecho_nota.trim().to_string();
+        match self.db.criar_marcador_trecho(
+            livro.id,
+            self.capitulo,
+            inicio,
+            fim,
+            cor.as_deref(),
+            &nota,
+        ) {
+            Ok(_) => {
+                self.recarregar_marcadores_trecho();
+                self.set_status(format!(
+                    "Trecho {} {}:{inicio}–{fim} salvo",
+                    livro.abreviacao, self.capitulo
+                ));
+            }
+            Err(erro) => self.avisar_falha_dados("salvar o marcador por trecho", &erro),
+        }
+    }
+
+    /// Remove um marcador por trecho do capítulo atual (#108).
+    pub fn remover_marcador_trecho(&mut self, marcador_id: i64) {
+        match self.db.remover_marcador_trecho(marcador_id) {
+            Ok(()) => {
+                self.recarregar_marcadores_trecho();
+                self.set_status("Marcador por trecho removido");
+            }
+            Err(erro) => self.avisar_falha_dados("remover o marcador por trecho", &erro),
+        }
+    }
+
+    /// Relê os marcadores por trecho do capítulo atual (#108).
+    fn recarregar_marcadores_trecho(&mut self) {
+        let Some(livro) = self.livro_atual() else {
+            self.marcadores_trecho.clear();
+            return;
+        };
+        let (livro_id, capitulo) = (livro.id, self.capitulo);
+        match self.db.marcadores_trecho_capitulo(livro_id, capitulo) {
+            Ok(v) => self.marcadores_trecho = v,
+            Err(erro) => self.avisar_falha_dados("ler os marcadores por trecho", &erro),
         }
     }
 
@@ -1710,11 +1797,7 @@ impl BibliaApp {
         }
         let texto = avisos.join("\n");
         self.set_status(format!("Plano de leitura: {}", avisos.join(" · ")));
-        if let Err(erro) = notify_rust::Notification::new()
-            .summary("Plano de leitura")
-            .body(&texto)
-            .show()
-        {
+        if let Err(erro) = notificar_sistema("Plano de leitura", &texto) {
             eprintln!("Bíblia Sagrada: notificação de plano falhou: {erro}");
         }
     }
@@ -2727,6 +2810,7 @@ impl BibliaApp {
             versiculos: Vec::new(),
             capitulo_lido: false,
             favoritos_ids: Vec::new(),
+            marcadores_trecho: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
             busca_livro: None,
@@ -2984,6 +3068,37 @@ impl BibliaApp {
 /// #63: `egui::containers::scroll_area::State` persistido sob `id`.
 pub(crate) fn remover_estado_scroll(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| d.remove::<egui::containers::scroll_area::State>(id));
+}
+
+/// Envia uma notificação nativa (#109): `notify-rust` primeiro; no Linux, se
+/// o D-Bus falhar, tenta `notify-send`. Best-effort: `Err` só quando nenhum
+/// backend respondeu — quem chama registra, nunca trava o app.
+fn notificar_sistema(titulo: &str, corpo: &str) -> std::result::Result<(), String> {
+    if notify_rust::Notification::new()
+        .summary(titulo)
+        .body(corpo)
+        .show()
+        .is_ok()
+    {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if notify_send_fallback(titulo, corpo) {
+        return Ok(());
+    }
+    Err("nenhum backend de notificação do sistema respondeu".to_string())
+}
+
+/// Fallback Linux via `notify-send` (#109); `false` se o binário não existe
+/// ou sai com erro.
+#[cfg(target_os = "linux")]
+fn notify_send_fallback(titulo: &str, corpo: &str) -> bool {
+    std::process::Command::new("notify-send")
+        .arg(titulo)
+        .arg(corpo)
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

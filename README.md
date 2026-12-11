@@ -81,7 +81,9 @@ cargo deb          # gera .deb em target/debian/
 cargo rpm build    # gera .rpm em target/release/rpmbuild/RPMS/x86_64/
 ```
 
-AppImage: `scripts/make-appimage.sh`. Windows (.zip) e macOS (.app/.dmg) são gerados pelo CI no GitHub Actions; veja [`docs/packaging-roadmap.md`](./docs/packaging-roadmap.md).
+AppImage: `scripts/make-appimage.sh`. Flatpak: manifest em
+`packaging/io.github.noejunior299.BibliaSagrada.yml` (job `flatpak` do CI).
+Windows (.zip) e macOS (.app/.dmg) são gerados pelo CI no GitHub Actions; veja [`docs/packaging-roadmap.md`](./docs/packaging-roadmap.md).
 
 Repositório APT assinado no GitHub Pages (`sudo apt install biblia-sagrada`): [`docs/apt-repo.md`](./docs/apt-repo.md).
 

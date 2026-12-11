@@ -1,0 +1,44 @@
+# Flatpak da Bíblia Sagrada (#110).
+#
+# O binário é compilado pelo job `flatpak` do CI (`cargo build --release`)
+# e copiado para este diretório antes do `flatpak-builder`. Para construir
+# localmente:
+#
+#   cargo build --release
+#   cp target/release/biblia-sagrada packaging/biblia-sagrada
+#   cp assets/biblia-sagrada.desktop assets/icon-256.png packaging/
+#   flatpak-builder --user --install-deps-from=flathub --force-clean \
+#     build-dir packaging/io.github.noejunior299.BibliaSagrada.yml
+#   flatpak-builder --repo=repo --force-clean build-dir \
+#     packaging/io.github.noejunior299.BibliaSagrada.yml
+#   flatpak build-bundle repo biblia-sagrada.flatpak \
+#     io.github.noejunior299.BibliaSagrada
+app-id: io.github.noejunior299.BibliaSagrada
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: biblia-sagrada
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+modules:
+  - name: biblia-sagrada
+    buildsystem: simple
+    sources:
+      - type: file
+        path: biblia-sagrada
+      - type: file
+        path: biblia-sagrada.desktop
+      - type: file
+        path: icon-256.png
+    build-commands:
+      - install -Dm755 biblia-sagrada /app/bin/biblia-sagrada
+      - install -Dm644 biblia-sagrada.desktop
+        /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
+      - sed -i 's|Exec=/usr/bin/biblia-sagrada|Exec=biblia-sagrada|'
+        /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
+      - install -Dm644 icon-256.png
+        /app/share/icons/hicolor/256x256/apps/io.github.noejunior299.BibliaSagrada.png
