@@ -286,10 +286,55 @@ jobs:
           if-no-files-found: error
 
   # #99: em push de tag, publica os pacotes gerados na GitHub Release.
+  # Issue #110: Flatpak a partir do binário já compilado (manifest em
+  # packaging/). Roda em todo push/PR para validar; o bundle só entra na
+  # Release em tags, via job `release`.
+  flatpak:
+    name: flatpak
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev \
+            flatpak flatpak-builder
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release --locked
+        run: cargo build --release --locked
+      - name: Preparar fontes do manifest
+        run: |
+          set -euo pipefail
+          cp target/release/biblia-sagrada packaging/biblia-sagrada
+          cp assets/biblia-sagrada.desktop assets/icon-256.png packaging/
+      - name: Adicionar remote Flathub
+        run: |
+          flatpak remote-add --user --if-not-exists flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Construir o bundle Flatpak
+        run: |
+          set -euo pipefail
+          VERSION="$(scripts/version.sh)"
+          flatpak-builder --user --install-deps-from=flathub --force-clean \
+            --repo=flatpak-repo build-dir \
+            packaging/io.github.noejunior299.BibliaSagrada.yml
+          flatpak build-bundle flatpak-repo \
+            "biblia-sagrada-${VERSION}-x86_64.flatpak" \
+            io.github.noejunior299.BibliaSagrada
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biblia-sagrada-flatpak
+          path: biblia-sagrada-*-x86_64.flatpak
+          if-no-files-found: error
+
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [version, deb, rpm, appimage, windows, macos]
+    needs: [version, deb, rpm, appimage, windows, macos, flatpak]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -309,3 +354,4 @@ jobs:
             dist/**/*.AppImage
             dist/**/*.zip
             dist/**/*.dmg
+            dist/**/*.flatpak

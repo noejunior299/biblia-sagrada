@@ -1,9 +1,7 @@
 # Roadmap de empacotamento — biblia-sagrada
 
-> **Status atual:** app **1.4.7**; tag `1.4.7` e GitHub Release publicadas.
-> Pacotes Linux `.deb`, `.rpm`, `.src.rpm`, AppImage, Windows `.zip` e macOS
-> `.app/.dmg` são gerados por CI/scripts. CI faz upload de artefatos; a
-> publicação automática na GitHub Release ainda não é uma action (ver `docs/release.md`).
+> **Status atual:** app **1.4.8**; pacotes gerados por CI/scripts e
+> publicados na GitHub Release por tag (job `release`, ver `docs/release.md`).
 
 ## Estado real por alvo
 
@@ -12,12 +10,12 @@
 | Debian / Ubuntu | `.deb` | Disponível desde 1.2.0 | `cargo deb` (job `deb`) |
 | Fedora / RHEL | `.rpm` binário + SRPM | Disponível desde 1.2.0 | `cargo rpm build` (job `rpm`) |
 | Linux universal | `.AppImage` | **Implementado (1.4.0)** | `scripts/make-appimage.sh` (job `appimage`) |
-| Linux universal | Flatpak | **Não implementado** | — |
+| Linux universal | Flatpak | **Implementado (1.4.8)** | manifest em `packaging/` (job `flatpak`) |
 | Windows | `.zip` com `.exe`, ícones e `.desktop` | **Implementado (1.4.0)** | job `windows` em `windows-latest` |
 | macOS | `.app` (em ZIP) e `.dmg` | **Implementado (1.4.0)** | job `macos` em `macos-latest` |
 
-Todos os jobs fazem upload com `actions/upload-artifact@v4`. Não há action de
-publicação automática: a publicação na GitHub Release ainda é manual.
+Todos os jobs fazem upload com `actions/upload-artifact@v4`. Em push de
+tag, o job `release` publica todos os artefatos na GitHub Release.
 
 ## Linux
 
@@ -27,7 +25,7 @@ São configurados em `Cargo.toml` (`[package.metadata.deb]` e
 `[package.metadata.rpm]`), com spec em `.rpm/biblia-sagrada.spec`. O `.desktop`
 e os ícones 48/128/256 px e SVG são sincronizados entre `assets/` e `.rpm/`.
 O `.desktop` usa `Version=1.0` (versão da especificação Freedesktop.org) e
-registra a versão do aplicativo em `X-AppVersion` (atual `1.4.7`, sincronizada com `Cargo.toml`).
+registra a versão do aplicativo em `X-AppVersion` (atual `1.4.8`, sincronizada com `Cargo.toml`).
 
 ### AppImage
 
@@ -59,11 +57,14 @@ declarava o módulo `historico`; não é uma limitação do empacotamento.
 > dependências exigiria `linuxdeploy` + plugins ou `appimage-builder` e não foi
 > feito nesta rodada.
 
-### Flatpak (pendente)
+### Flatpak
 
-Continua sem manifest. Seria necessário `flatpak-builder` com o runtime
-`org.freedesktop.Platform`, ID de aplicativo definido e o mesmo conjunto de
-dependências do RPM. Fora do escopo entregue nesta rodada da issue #29.
+Manifest em `packaging/io.github.noejunior299.BibliaSagrada.yml` (runtime
+`org.freedesktop.Platform` 24.08). O job `flatpak` do CI compila o binário
+(`cargo build --release --locked`), copia binário/`.desktop`/ícone para
+`packaging/` e gera `biblia-sagrada-<versão>-x86_64.flatpak` com
+`flatpak-builder` + Flathub; em tags, o bundle vai para a GitHub Release.
+Para construir localmente, veja o cabeçalho do manifest.
 
 ## Windows
 
@@ -111,8 +112,6 @@ SDK. Cross-compilação a partir do Linux não é suportada neste projeto; o job
 - [x] Artefatos com nome e versão previsíveis (1.4.0).
 - [x] `.desktop` e ícones válidos nos alvos Linux; ícone e atalho equivalente
       no ZIP do Windows e no `.app` do macOS.
-- [x] CI gera e faz upload dos artefatos, sem publicação automática.
-- [x] `docs/release.md` lista os novos formatos e instrui o coordenador a
-      anexá-los manualmente à Release por tag.
-- [ ] Flatpak, instalador Windows (`.msi`) e assinatura/notarização macOS —
-      pendentes, fora desta rodada.
+- [x] CI gera e faz upload dos artefatos; publicação automática em tags.
+- [x] Flatpak implementado (1.4.8); `docs/release.md` atualizado.
+- [ ] Instalador Windows (`.msi`) e assinatura/notarização macOS — pendentes.

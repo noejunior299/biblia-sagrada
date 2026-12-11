@@ -66,6 +66,14 @@ pub struct EstadoUi {
     pub plano_repetir: bool,
     /// Plano escolhido para mesclar no selecionado (#105).
     pub plano_mesclar_origem: Option<i64>,
+    /// Início do trecho sendo marcado (#108).
+    pub trecho_inicio: i32,
+    /// Fim do trecho sendo marcado (#108).
+    pub trecho_fim: i32,
+    /// Cor escolhida para o trecho (#108); `None` = sem cor.
+    pub trecho_cor: Option<String>,
+    /// Nota do trecho sendo marcado (#108).
+    pub trecho_nota: String,
     // ---- Atalhos de leitura (#97) ----
     pub atalho_proximo_texto: String,
     pub atalho_anterior_texto: String,
@@ -121,6 +129,10 @@ impl Default for EstadoUi {
             plano_pausado: false,
             plano_repetir: false,
             plano_mesclar_origem: None,
+            trecho_inicio: 1,
+            trecho_fim: 1,
+            trecho_cor: Some("ouro".to_string()),
+            trecho_nota: String::new(),
             atalho_proximo_texto: String::new(),
             atalho_anterior_texto: String::new(),
             seletor_termo: String::new(),

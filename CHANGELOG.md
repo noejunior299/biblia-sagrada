@@ -6,6 +6,18 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.8]
+
+### Adicionado
+
+- Marcador por trecho no leitor: intervalo de versículos com cor e nota
+  (schema v5, `marcadores_trecho`), presente no export JSON e no relatório
+  TXT/PDF.
+- Botão **Testar notificação** em Configurações e fallback `notify-send` no
+  Linux quando o D-Bus falha.
+- Pacote Flatpak (`io.github.noejunior299.BibliaSagrada`) construído pelo CI
+  a partir de `packaging/io.github.noejunior299.BibliaSagrada.yml`.
+
 ## [1.4.7]
 
 ### Adicionado

@@ -221,6 +221,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
         }
     }
+    if ui.button("Testar notificação").clicked() {
+        app.testar_notificacao();
+    }
     ui.label(
         egui::RichText::new("Tradução ativa: King James em Português (KJA)")
             .size(12.0)
