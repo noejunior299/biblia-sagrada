@@ -1,16 +1,16 @@
 Package: biblia-sagrada
 Architecture: amd64
-Version: 1.4.7-1
+Version: 1.4.8-1
 Priority: optional
 Maintainer: Equipe Bíblia Sagrada <bibliasagrada@noejunior.me>
-Installed-Size: 22940
+Installed-Size: 23018
 Depends: libasound2t64 | libasound2, libgtk-3-0t64 | libgtk-3-0, libwayland-client0, libx11-6, libxkbcommon0
-Filename: pool/main/b/biblia-sagrada/biblia-sagrada_1.4.7-1_amd64.deb
-Size: 6879260
-MD5sum: 87edadc378970ea917a7ccb737755bca
-SHA1: 20675ccf3da46edaf592afff5dd8c3dae378087b
-SHA256: 350feac5e168ac1bc6211bca156f455a1e8fae740a90c0b0102c11dc4e495974
-SHA512: 4cd5f1476b9224f934b470bbdabc9f56cecd5300001859a33062433d722e70cea3d6db7757569f6964f6b94c3b8bbcc9ba5824cc1951ea3838d2da64317c5df2
+Filename: pool/main/b/biblia-sagrada/biblia-sagrada_1.4.8-1_amd64.deb
+Size: 6905512
+MD5sum: 843542b7cc07fb1cd657d76e5e409e91
+SHA1: 6eb683cad220f8be8d9385eabbd5589ce2be2659
+SHA256: 5954a26ccc32fbde0de7fc81c426de82e2156e89c1730a1ed4d9b2f0a450ae78
+SHA512: d4015d69e17f4b9d0f1a273cff093426dbb238efd1d91365730e9a718d4729c307c2c6b6d3b3a32d19bdb3c518e9a5113704bc2de531f016a97f88aa833fbdbe
 Homepage: https://github.com/noejunior299/biblia-sagrada
 Description: Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust
  Leitura offline da Bíblia Sagrada King James em Português, com busca,
