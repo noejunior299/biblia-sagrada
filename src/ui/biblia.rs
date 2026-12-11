@@ -17,6 +17,7 @@ enum BibliaAcao {
     Anotar(i64),
     SalvarTrecho,
     RemoverTrecho(i64),
+    CentralizarVersiculo,
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -159,6 +160,16 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     if theme::botao_primario(ui, "Salvar trecho", &p).clicked() {
                         acao = Some(BibliaAcao::SalvarTrecho);
                     }
+                    // #114: rolar de volta até o versículo selecionado (uma vez).
+                    if ui
+                        .add_enabled(
+                            app.versiculo_sel.is_some(),
+                            egui::Button::new("Centralizar no versículo"),
+                        )
+                        .clicked()
+                    {
+                        acao = Some(BibliaAcao::CentralizarVersiculo);
+                    }
                 });
                 for trecho in app.marcadores_trecho.clone() {
                     ui.horizontal(|ui| {
@@ -252,6 +263,19 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 );
                             }
                             let resp = ui.selectable_label(selecionado, texto_versiculo);
+                            // #114: brilho dourado suave sob o mouse.
+                            if resp.hovered() {
+                                ui.painter().rect_filled(
+                                    resp.rect.expand(6.0),
+                                    8.0,
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        p.gold.r(),
+                                        p.gold.g(),
+                                        p.gold.b(),
+                                        26,
+                                    ),
+                                );
+                            }
                             let referencia = format!("Versículo {numero}: {}", v.texto);
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
                             // Rola até o versículo só quando a navegação pediu
@@ -260,7 +284,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             if app.scroll_pendente && selecionado {
                                 resp.scroll_to_me(Some(egui::Align::Center)); // #54
                             }
-                            if resp.clicked()
+                            // #114: duplo clique abre a anotação do versículo.
+                            if resp.double_clicked() {
+                                acao = Some(BibliaAcao::Anotar(v.id));
+                            } else if resp.clicked()
                                 || resp.has_focus()
                                     && resp.ctx.input(|i| {
                                         i.key_pressed(egui::Key::Enter)
@@ -389,6 +416,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         Some(BibliaAcao::Anotar(id)) => app.editar_anotacao(id, None),
         Some(BibliaAcao::SalvarTrecho) => app.salvar_marcador_trecho_atual(),
         Some(BibliaAcao::RemoverTrecho(id)) => app.remover_marcador_trecho(id),
+        Some(BibliaAcao::CentralizarVersiculo) => {
+            // O laço do próximo frame rola até o selecionado (#54) e desliga.
+            app.scroll_pendente = true;
+        }
         None => {}
     }
 }

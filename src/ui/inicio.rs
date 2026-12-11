@@ -75,7 +75,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .color(p.ink_soft),
             );
             ui.add_space(6.0);
-            if ui.button("Continuar leitura").clicked() {
+            if theme::botao_primario(ui, "Continuar leitura", &p).clicked() {
                 app.ir_para(h.livro_id, h.capitulo, None);
             }
         }
@@ -98,7 +98,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .color(p.ink_soft),
                 );
                 ui.add_space(6.0);
-                if ui.button("Continuar leitura").clicked() {
+                if theme::botao_primario(ui, "Continuar leitura", &p).clicked() {
                     app.abrir_versiculo(v.versiculo_id);
                 }
             }
@@ -400,6 +400,38 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
                 // Abre página limpa do versículo do dia (rolagem livre).
                 app.navegar(Pagina::VersiculoDia);
             }
+            ui.add_space(8.0);
+            // #115: ações diretas no card, sem sair da Início.
+            let favorito = app.favoritos.iter().any(|f| f.versiculo_id == versiculo.id);
+            ui.horizontal_wrapped(|ui| {
+                if theme::botao_acao(ui, "Copiar", "Copiar o versículo do dia", p.ink_soft, p)
+                    .clicked()
+                {
+                    app.copiar(versiculo.id);
+                }
+                let (rotulo_fav, dica_fav) = if favorito {
+                    (
+                        "Remover favorito",
+                        "Remover o versículo do dia dos favoritos",
+                    )
+                } else {
+                    ("Favoritar", "Guardar o versículo do dia entre os favoritos")
+                };
+                if theme::botao_acao(ui, rotulo_fav, dica_fav, p.ink_soft, p).clicked() {
+                    app.toggle_favorito(versiculo.id);
+                }
+                if theme::botao_acao(
+                    ui,
+                    "Compartilhar como imagem",
+                    "Gerar o card PNG do versículo do dia",
+                    p.ink_soft,
+                    p,
+                )
+                .clicked()
+                {
+                    app.exportar_versiculo_dia_imagem();
+                }
+            });
         });
     });
     let fundo = ui.cursor().min.y;

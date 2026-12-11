@@ -1,6 +1,6 @@
 # Roadmap de empacotamento — biblia-sagrada
 
-> **Status atual:** app **1.4.8**; pacotes gerados por CI/scripts e
+> **Status atual:** app **1.4.9**; pacotes gerados por CI/scripts e
 > publicados na GitHub Release por tag (job `release`, ver `docs/release.md`).
 
 ## Estado real por alvo
@@ -25,7 +25,7 @@ São configurados em `Cargo.toml` (`[package.metadata.deb]` e
 `[package.metadata.rpm]`), com spec em `.rpm/biblia-sagrada.spec`. O `.desktop`
 e os ícones 48/128/256 px e SVG são sincronizados entre `assets/` e `.rpm/`.
 O `.desktop` usa `Version=1.0` (versão da especificação Freedesktop.org) e
-registra a versão do aplicativo em `X-AppVersion` (atual `1.4.8`, sincronizada com `Cargo.toml`).
+registra a versão do aplicativo em `X-AppVersion` (atual `1.4.9`, sincronizada com `Cargo.toml`).
 
 ### AppImage
 

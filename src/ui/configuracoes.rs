@@ -28,6 +28,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             (Tema::Escuro, "Escuro"),
             (Tema::Sistema, "Sistema"),
             (Tema::AltoContraste, "Alto contraste"),
+            (Tema::Vidro, "Vidro líquido"),
         ] {
             let ativo = app.tema == tema;
             let botao = egui::Button::new(egui::RichText::new(nome).color(if ativo {

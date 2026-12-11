@@ -29,6 +29,9 @@ pub struct Palette {
     pub sobre_ouro: Color32,
     pub wine: Color32,
     pub moss: Color32,
+    /// `true` apenas no tema Vidro líquido (#113): cantos amplos e camadas
+    /// translúcidas sobre a base.
+    pub vidro: bool,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -76,6 +79,7 @@ pub fn palette(tema: Tema) -> Palette {
             sobre_ouro: rgb(0xF5, 0xF2, 0xEA),
             wine: rgb(0x8A, 0x35, 0x35),
             moss: rgb(0x3F, 0x6B, 0x4A),
+            vidro: false,
         },
         Tema::Escuro | Tema::Sistema => Palette {
             paper: rgb(0x19, 0x13, 0x10),
@@ -90,6 +94,7 @@ pub fn palette(tema: Tema) -> Palette {
             sobre_ouro: rgb(0x19, 0x13, 0x10),
             wine: rgb(0xC9, 0x6C, 0x6C),
             moss: rgb(0x7F, 0xAE, 0x8A),
+            vidro: false,
         },
         // WCAG alto contraste: texto puro sobre fundo puro, bordas explícitas.
         Tema::AltoContraste => Palette {
@@ -105,6 +110,25 @@ pub fn palette(tema: Tema) -> Palette {
             sobre_ouro: rgb(0xFF, 0xFF, 0xFF),
             wine: rgb(0x8B, 0x00, 0x00), // vermelho escuro ≥7:1 sobre branco
             moss: rgb(0x00, 0x4D, 0x00), // verde escuro ≥7:1 sobre branco
+            vidro: false,
+        },
+        // Vidro líquido (#113): base azul-tinta profunda; superfícies e
+        // lavagens translúcidas (branco com alfa) criam as camadas de vidro
+        // sobre os botões/popups. Texto claro mantém AA sobre a base.
+        Tema::Vidro => Palette {
+            paper: rgb(0x0D, 0x16, 0x24),
+            surface: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 30),
+            ink: rgb(0xF2, 0xF5, 0xF9),
+            ink_soft: rgb(0xB7, 0xC3, 0xD9),
+            rule: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 95),
+            gold: rgb(0xE3, 0xB3, 0x4C),
+            gold_wash: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 24),
+            gold_forte: rgb(0xF0, 0xC8, 0x6E),
+            gold_pressionado: rgb(0xC8, 0x94, 0x34),
+            sobre_ouro: rgb(0x0D, 0x16, 0x24),
+            wine: rgb(0xE0, 0x8A, 0x8A),
+            moss: rgb(0x8F, 0xC9, 0x9B),
+            vidro: true,
         },
     }
 }
@@ -259,7 +283,7 @@ pub fn apply(
     let p = palette(tema);
     let mut visuals = match tema {
         Tema::Claro => Visuals::light(),
-        Tema::Escuro | Tema::Sistema => Visuals::dark(),
+        Tema::Escuro | Tema::Sistema | Tema::Vidro => Visuals::dark(),
         // alto contraste parte da paleta clara e sobrescreve cores abaixo.
         Tema::AltoContraste => Visuals::light(),
     };
@@ -281,8 +305,9 @@ pub fn apply(
     // o popup branco no tema claro e o azul/noite no tema escuro.
     visuals.window_fill = p.surface;
     visuals.window_stroke = Stroke::new(1.0_f32, p.rule);
-    visuals.window_corner_radius = egui::CornerRadius::same(8);
-    visuals.menu_corner_radius = egui::CornerRadius::same(8);
+    let raio_janela: u8 = if p.vidro { 16 } else { 8 };
+    visuals.window_corner_radius = egui::CornerRadius::same(raio_janela);
+    visuals.menu_corner_radius = egui::CornerRadius::same(raio_janela);
     let sombra = egui::Shadow {
         offset: [0, 4],
         blur: 14,
@@ -297,25 +322,41 @@ pub fn apply(
     widget.noninteractive.weak_bg_fill = p.paper;
     widget.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.rule);
     widget.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.ink_soft);
-    widget.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+    widget.noninteractive.corner_radius = if p.vidro {
+        egui::CornerRadius::same(12)
+    } else {
+        egui::CornerRadius::ZERO
+    };
 
     widget.inactive.bg_fill = p.surface;
     widget.inactive.weak_bg_fill = p.surface; // o botão do ComboBox usa `weak_bg_fill`
     widget.inactive.bg_stroke = Stroke::new(1.0_f32, p.rule);
     widget.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.inactive.corner_radius = egui::CornerRadius::same(6);
+    widget.inactive.corner_radius = if p.vidro {
+        egui::CornerRadius::same(12)
+    } else {
+        egui::CornerRadius::same(6)
+    };
 
     widget.hovered.bg_fill = p.gold_wash;
     widget.hovered.weak_bg_fill = p.gold_wash;
     widget.hovered.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.hovered.corner_radius = egui::CornerRadius::same(6);
+    widget.hovered.corner_radius = if p.vidro {
+        egui::CornerRadius::same(12)
+    } else {
+        egui::CornerRadius::same(6)
+    };
 
     widget.active.bg_fill = p.gold_wash;
     widget.active.weak_bg_fill = p.gold_wash;
     widget.active.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.active.corner_radius = egui::CornerRadius::same(6);
+    widget.active.corner_radius = if p.vidro {
+        egui::CornerRadius::same(12)
+    } else {
+        egui::CornerRadius::same(6)
+    };
 
     // Estado do botão do ComboBox enquanto o menu está aberto: filete dourado
     // e fundo de superfície, coerente com o popup que ele abre.
@@ -323,7 +364,11 @@ pub fn apply(
     widget.open.weak_bg_fill = p.surface;
     widget.open.bg_stroke = Stroke::new(1.0_f32, p.gold);
     widget.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
-    widget.open.corner_radius = egui::CornerRadius::same(6);
+    widget.open.corner_radius = if p.vidro {
+        egui::CornerRadius::same(12)
+    } else {
+        egui::CornerRadius::same(6)
+    };
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
