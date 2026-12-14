@@ -1,9 +1,9 @@
 //! Histórico de leitura (#30).
 //!
 //! Duas seções — capítulos lidos e versículos visitados — com busca local,
-//! ordenação simples, remoção individual e limpeza confirmada. O estado das
-//! duas listas é lido direto do banco a cada frame: depois de remover ou limpar,
-//! não há cache de UI para sincronizar.
+//! ordenação simples, remoção individual e limpeza confirmada. As listas vêm
+//! do cache de telas (#127), invalidado ao remover/limpar e ao abrir capítulo
+//! ou versículo — nada é consultado no banco a cada frame.
 
 use eframe::egui;
 
@@ -21,7 +21,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     // #53: `historico*` não são `unwrap_or_default()`. Em falha, avisamos e
     // NÃO mostramos "histórico vazio" como se não houvesse dados.
     let mut erro_leitura: Option<String> = None;
-    let capitulos = match app.db.historico() {
+    // #127: cacheado no estado; invalidado nas mutações abaixo e ao abrir capítulos.
+    let capitulos = match app.dados_em_cache("historico_capitulos", |db| db.historico()) {
         Ok(v) => v,
         Err(erro) => {
             app.set_status(format!("Não foi possível ler o histórico: {erro}."));
@@ -29,16 +30,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             Vec::new()
         }
     };
-    let versiculos = match app.db.historico_versiculos() {
-        Ok(v) => v,
-        Err(erro) => {
-            app.set_status(format!(
-                "Não foi possível ler os versículos visitados: {erro}."
-            ));
-            erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
-            Vec::new()
-        }
-    };
+    let versiculos =
+        match app.dados_em_cache("historico_versiculos", |db| db.historico_versiculos()) {
+            Ok(v) => v,
+            Err(erro) => {
+                app.set_status(format!(
+                    "Não foi possível ler os versículos visitados: {erro}."
+                ));
+                erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
+                Vec::new()
+            }
+        };
     // #55: estado antes em `thread_local!`, agora em `BibliaApp::ui`.
     let termo = app.ui.historico_termo.clone();
 
@@ -250,7 +252,10 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
                 .clicked()
             {
                 match app.db.remover_historico(id) {
-                    Ok(()) => app.set_status("Capítulo removido do histórico."),
+                    Ok(()) => {
+                        app.invalidar_cache_dados();
+                        app.set_status("Capítulo removido do histórico.");
+                    }
                     Err(e) => app.set_status(format!("Não foi possível remover o capítulo: {e}")),
                 }
             }
@@ -314,7 +319,10 @@ fn secao_versiculos(
                 .clicked()
             {
                 match app.db.remover_historico_versiculo(id) {
-                    Ok(()) => app.set_status("Versículo removido do histórico."),
+                    Ok(()) => {
+                        app.invalidar_cache_dados();
+                        app.set_status("Versículo removido do histórico.");
+                    }
                     Err(e) => app.set_status(format!("Não foi possível remover o versículo: {e}")),
                 }
             }
@@ -398,6 +406,7 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
     if limpar {
         match app.db.limpar_historico() {
             Ok(()) => {
+                app.invalidar_cache_dados();
                 app.set_status("Histórico limpo.");
                 app.ui.historico_termo.clear();
                 app.ui.historico_ordem = 0;

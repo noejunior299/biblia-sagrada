@@ -28,6 +28,9 @@ pub struct Palette {
     /// Texto sobre preenchimento dourado (botão primário).
     pub sobre_ouro: Color32,
     pub wine: Color32,
+    /// Token do design system (verde-musgo): contraste AA testado nos temas;
+    /// ainda sem uso direto na UI (#131).
+    #[allow(dead_code)]
     pub moss: Color32,
     /// `true` apenas no tema Vidro líquido (#113): cantos amplos e camadas
     /// translúcidas sobre a base.
@@ -418,10 +421,13 @@ pub fn apply(
 #[cfg(test)]
 mod testes_contraste {
     use super::*;
-    use crate::a11y::{contrast_ratio, CONTRASTE_AA_NAO_TEXTO, CONTRASTE_AA_TEXTO};
+    use crate::a11y::{compor_sobre, contrast_ratio, CONTRASTE_AA_NAO_TEXTO, CONTRASTE_AA_TEXTO};
     use crate::data::models::Tema;
 
     /// Cores de texto sobre fundos devem cumprir WCAG AA (≥4.5:1).
+    ///
+    /// #140: superfícies translúcidas (Vidro) são compostas sobre `paper`
+    /// antes do cálculo — é a cor que o olho efetivamente vê.
     fn verifica_paleta(tema: Tema) {
         let p = palette(tema);
         let textos = [
@@ -434,7 +440,9 @@ mod testes_contraste {
         let fundos = [("paper", p.paper), ("surface", p.surface)];
         for (nome_t, cor_t) in textos {
             for (nome_f, cor_f) in fundos {
-                let razao = contrast_ratio(cor_t, cor_f);
+                let fundo_efetivo = compor_sobre(cor_f, p.paper);
+                let texto_efetivo = compor_sobre(cor_t, fundo_efetivo);
+                let razao = contrast_ratio(texto_efetivo, fundo_efetivo);
                 assert!(
                     razao >= CONTRASTE_AA_TEXTO,
                     "WCAG AA falhou ({tema:?}): {nome_t} sobre {nome_f} = {razao:.2} < {CONTRASTE_AA_TEXTO}"
@@ -453,10 +461,17 @@ mod testes_contraste {
         verifica_paleta(Tema::Escuro);
     }
 
+    #[test]
+    fn contraste_wcag_aa_vidro() {
+        // #140: o tema Vidro (superfícies translúcidas) também cumpre AA,
+        // com o alfa composto sobre o `paper`.
+        verifica_paleta(Tema::Vidro);
+    }
+
     /// Elementos não-texto (`rule`, `gold`, `wine`, `moss`) sobre fundos ≥3:1.
     #[test]
     fn contraste_nao_texto_wcag_aa() {
-        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste] {
+        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste, Tema::Vidro] {
             let p = palette(tema);
             let elementos = [
                 ("rule", p.rule),
@@ -467,7 +482,9 @@ mod testes_contraste {
             let fundos = [("paper", p.paper), ("surface", p.surface)];
             for (nome_e, cor_e) in elementos {
                 for (nome_f, cor_f) in fundos {
-                    let razao = contrast_ratio(cor_e, cor_f);
+                    let fundo_efetivo = compor_sobre(cor_f, p.paper);
+                    let elemento_efetivo = compor_sobre(cor_e, fundo_efetivo);
+                    let razao = contrast_ratio(elemento_efetivo, fundo_efetivo);
                     assert!(razao >= CONTRASTE_AA_NAO_TEXTO,
                         "WCAG 1.4.11 falhou ({tema:?}): {nome_e} sobre {nome_f} = {razao:.2} < {CONTRASTE_AA_NAO_TEXTO}");
                 }
@@ -478,7 +495,7 @@ mod testes_contraste {
     /// Botão primário: texto `sobre_ouro` sobre os três estados do ouro.
     #[test]
     fn contraste_texto_botao_primario() {
-        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste] {
+        for tema in [Tema::Claro, Tema::Escuro, Tema::AltoContraste, Tema::Vidro] {
             let p = palette(tema);
             for (nome, fundo) in [
                 ("gold", p.gold),

@@ -111,6 +111,20 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
     });
+    // #138: aviso imediato quando os dois campos são a mesma tecla (salvar
+    // também rejeita em `set_atalhos_leitura`, mas o aviso aparece já ao digitar).
+    if let (Some(prox), Some(ant)) = (
+        egui::Key::from_name(app.ui.atalho_proximo_texto.trim()),
+        egui::Key::from_name(app.ui.atalho_anterior_texto.trim()),
+    ) {
+        if prox == ant {
+            ui.label(
+                egui::RichText::new("As teclas de próximo e anterior precisam ser diferentes.")
+                    .size(12.0)
+                    .color(p.wine),
+            );
+        }
+    }
     ui.label(
         egui::RichText::new(
             "Atalhos de teclado documentados em Ajuda → Atalhos. Navegação completa por Tab.",
@@ -184,7 +198,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(12.0);
     // #53: `configuracoes` não é `unwrap_or_default()`. Em falha, avisamos e
     // usamos os valores já em memória no app (não defaults silenciosos).
-    let cfg = match app.db.configuracoes() {
+    // #127: cacheado no estado; invalidado ao salvar preferência.
+    let cfg = match app.dados_em_cache("configuracoes", |db| db.configuracoes()) {
         Ok(cfg) => cfg,
         Err(erro) => {
             app.set_status(format!(
@@ -241,11 +256,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         .clicked()
     {
         // `set_configuracao` tratado, nunca `let _ = Result` (#53).
-        if let Err(erro) = app
+        match app
             .db
             .set_configuracao("backup_automatico", &backup.to_string())
         {
-            app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
+            Ok(()) => app.invalidar_cache_dados(),
+            Err(erro) => app.set_status(format!("Não foi possível salvar a preferência: {erro}.")),
         }
         if backup {
             match app.db.fazer_backup_automatico() {
@@ -283,8 +299,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .fill(if ativo { p.gold_wash } else { p.surface });
             if ui.add(botao).clicked() {
                 // `set_configuracao` tratado, nunca `let _ = Result` (#53).
-                if let Err(erro) = app.db.set_configuracao("formato_exportacao", chave) {
-                    app.set_status(format!("Não foi possível salvar o formato: {erro}."));
+                match app.db.set_configuracao("formato_exportacao", chave) {
+                    Ok(()) => app.invalidar_cache_dados(),
+                    Err(erro) => {
+                        app.set_status(format!("Não foi possível salvar o formato: {erro}."))
+                    }
                 }
             }
         }
@@ -302,7 +321,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
         // #53: `configuracoes` não é mascarado para "json" silenciosamente.
-        let formato = match app.db.configuracoes() {
+        let formato = match app.dados_em_cache("configuracoes", |db| db.configuracoes()) {
             Ok(c) => c.formato_exportacao,
             Err(erro) => {
                 app.set_status(format!(
@@ -355,7 +374,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(10.0);
     // #53: `estatisticas` não é `unwrap_or_default()`. Em falha, avisamos;
     // não mostramos zeros como se não houvesse dados.
-    let stats = match app.db.estatisticas() {
+    let stats = match app.dados_em_cache("estatisticas", |db| db.estatisticas()) {
         Ok(stats) => stats,
         Err(erro) => {
             app.set_status(format!("Não foi possível ler as estatísticas: {erro}."));

@@ -55,8 +55,9 @@ pub fn render_card(versiculo: &str, referencia: &str) -> Result<RgbaImage> {
     // Corpo: Literata, quebrado na largura útil (com recuo do filete).
     let recuo = 44.0;
     let largura_texto = LARGURA as f32 - 2.0 * MARGEM - recuo;
-    let escala_corpo = 54.0;
-    let linhas = quebrar_linhas(&fonte_escritura, escala_corpo, versiculo, largura_texto);
+    // #118: versículos longos (o maior da KJA tem 525 caracteres) não cabem
+    // a 54px — a escala desce até o bloco + referência ficarem no card.
+    let (escala_corpo, linhas) = layout_corpo(&fonte_escritura, versiculo, largura_texto);
     let altura_linha = escala_corpo * 1.42;
     let bloco = linhas.len() as f32 * altura_linha;
     // Centraliza verticalmente o bloco entre o cabeçalho e a referência.
@@ -109,6 +110,23 @@ pub fn render_card(versiculo: &str, referencia: &str) -> Result<RgbaImage> {
     );
 
     Ok(img)
+}
+
+/// Escolhe a escala do corpo (começando em 54px) e quebra `texto` de modo
+/// que o bloco + referência fiquem entre o cabeçalho e o rodapé (#118).
+/// Só reduz a fonte quando o texto longo exige; textos curtos ficam a 54px.
+fn layout_corpo(fonte: &FontRef<'_>, texto: &str, largura_texto: f32) -> (f32, Vec<String>) {
+    let mut escala = 54.0_f32;
+    loop {
+        let linhas = quebrar_linhas(fonte, escala, texto, largura_texto);
+        let bloco = linhas.len() as f32 * escala * 1.42;
+        let topo = ((ALTURA as f32 - bloco) / 2.0).max(220.0) + escala;
+        let referencia_base = topo + bloco + 26.0;
+        if referencia_base < ALTURA as f32 - 170.0 || escala <= 20.0 {
+            return (escala, linhas);
+        }
+        escala -= 2.0;
+    }
 }
 
 /// Quebra `texto` em linhas que caibam em `largura_max`.
@@ -200,6 +218,29 @@ mod testes {
         assert_eq!(img.get_pixel(0, 0).0, [PAPEL[0], PAPEL[1], PAPEL[2], 255]);
         let pintados = img.pixels().filter(|p| p.0[..3] != PAPEL[..]).count();
         assert!(pintados > 1000, "card deve conter texto desenhado");
+    }
+
+    #[test]
+    fn card_versiculo_longo_cabe() {
+        let fonte = FontRef::try_from_slice(LITERATA).expect("fonte de escrita");
+        // Versículo longo, perto do máximo da KJA (525 caracteres).
+        let longo = "Seja, portanto, qual for o processo que apresentarem diante de vós vossos irmãos residentes nas cidades, e sobre eles cair o julgamento, examinai com diligência a causa e, havendo verdade, não vos desvieis do caminho da justiça e da misericórdia para com os pobres e necessitados, porque o Senhor vosso Deus vos julgará pelo que fizerdes ao menor dos seus irmãos.";
+        assert!(longo.len() > 300);
+        let largura = LARGURA as f32 - 2.0 * MARGEM - 44.0;
+        let (escala, linhas) = layout_corpo(&fonte, longo, largura);
+        assert!(escala < 54.0, "texto longo deve reduzir a fonte: {escala}");
+        let bloco = linhas.len() as f32 * escala * 1.42;
+        let topo = ((ALTURA as f32 - bloco) / 2.0).max(220.0) + escala;
+        let referencia_base = topo + bloco + 26.0;
+        assert!(
+            referencia_base < ALTURA as f32 - 170.0,
+            "referência na base {referencia_base} deve ficar acima do rodapé"
+        );
+        // E o card inteiro renderiza dentro das dimensões.
+        let img = render_card(longo, "Referência longa 1:1").expect("renderizar card longo");
+        assert_eq!(img.dimensions(), (LARGURA, ALTURA));
+        let pintados = img.pixels().filter(|p| p.0[..3] != PAPEL[..]).count();
+        assert!(pintados > 1000, "card longo deve conter texto desenhado");
     }
 
     #[test]

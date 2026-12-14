@@ -1,25 +1,26 @@
 # Guia de release — biblia-sagrada
 
-> **Status:** runbook atualizado em 2026-12-01 para a próxima release **1.4.0**.
-> Nenhuma tag, release ou upload foi criado pelo agente de build. Executar os
-> comandos de publicação somente após o coordenador confirmar que o código
-> final está integrado, validado e commitado.
+> **Status:** runbook permanente do processo atual: bump de versão →
+> PR/merge → tag anotada → o job `release` do CI publica a GitHub Release
+> com todos os pacotes. Nada é publicado manualmente. A versão é sempre a
+> de `[package].version` no `Cargo.toml` (fonte única: `scripts/version.sh`).
 
 ## 1. Estado atual verificado
 
-- Tags no remoto (`git ls-remote --tags origin`): **`1.0.0`, `1.2.0`,
-  `1.2.1`, `1.3.0`**. O padrão é a versão sem prefixo `v`, igual ao campo
-  `version` do `Cargo.toml`.
-- Release mais recente: tag `1.3.0`, título `# 📢 Version 1.3.0 - Release Notes`
-  (2026-11-30), com `.deb`, `.rpm` binário e SRPM.
-- Próxima versão: **1.4.0** (contrato `docs/final-seven-contract.md`). A versão
-  precisa estar atualizada em `Cargo.toml`, `Cargo.lock`, nos dois `.desktop`
-  (`X-AppVersion=1.4.0`) e no workflow (env `VERSION`).
+- Tags no remoto seguem o padrão sem prefixo `v` (`1.4.9`, `1.4.10`, …),
+  igual ao campo `version` do `Cargo.toml`. O job `version` do CI falha se a
+  tag divergir da versão do `Cargo.toml` (#124).
+- Toda release é publicada pelo CI em push de tag (job `release`): `.deb`,
+  `.rpm` + SRPM, AppImage, ZIP Windows, `.app`/`.dmg` macOS e `.flatpak`.
+- Bump de versão: atualizar `Cargo.toml`, `Cargo.lock`
+  (`cargo update -p biblia-sagrada`), `X-AppVersion` dos **dois** `.desktop`
+  (`assets/` e `.rpm/`), `CHANGELOG.md` e `docs/packaging-roadmap.md`.
+  `scripts/check-version.sh` valida Cargo ↔ `.desktop` (#133).
 - Empacotamento Linux: `[package.metadata.deb]` e `[package.metadata.rpm]` no
   `Cargo.toml`, `.rpm/biblia-sagrada.spec` com `@@VERSION@@`/`@@RELEASE@@`,
-  entrada `.desktop` e ícones em 48/128/256 px + SVG.
-- Novos artefatos da 1.4.0: AppImage (script local/CI), ZIP Windows e
-  `.app`/`.dmg` macOS (CI). Ver `docs/packaging-roadmap.md`.
+  entradas `.desktop` e ícones em 48/128/256 px + SVG.
+- Repositório APT assinado em `apt/` (GitHub Pages), atualizado a cada
+  release com `scripts/build-apt-repo.sh` — ver `docs/apt-repo.md`.
 
 > Atenção: `cargo rpm --help` e `-h` retornam exit 1 nesta versão do cargo-rpm
 > (quirk do abscissa). Use `cargo rpm help` / `cargo rpm help build` /
@@ -29,7 +30,7 @@
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
-cd /root/.local/share/opencode/worktree/81988c/desktop-icon
+cd <raiz-do-repositorio>
 
 cargo deb --version   # cargo-deb 3.8.0
 cargo rpm version     # cargo-rpm 0.8.0
@@ -39,10 +40,11 @@ curl --version        # necessário para baixar o appimagetool
 
 - Árvore de trabalho limpa e todas as alterações commitadas (`git status`,
   `git log -1`).
-- CI verde em `.github/workflows/ci.yml`: `fmt`, `clippy`, `test`, `deb`, `rpm`,
-  `appimage`, `windows` e `macos`.
+- CI verde em `.github/workflows/ci.yml`: `version`, `audit`, `fmt`, `clippy`,
+  `test`, `deb`, `rpm`, `appimage`, `windows`, `macos` e `flatpak`.
 - A entrada `.desktop` mantém `Version=1.0` (especificação Freedesktop.org) e
-  declara a versão do app em `X-AppVersion=1.4.0`. Isso não altera os pacotes.
+  declara a versão do app em `X-AppVersion=<versão>` (sincronizado com o
+  `Cargo.toml`; `scripts/check-version.sh` reprova divergência).
 - Runtime declarado pelo `.deb`: `libx11-6`, `libxkbcommon0`,
   `libwayland-client0`, `libasound2`, `libgtk-3-0`. Equivalentes no Fedora/RHEL
   para o `.rpm`: `libX11`, `libxkbcommon`, `libwayland`, `alsa-lib`, `gtk3`.
@@ -62,9 +64,12 @@ O workflow roda em todo `push` e `pull_request` e faz upload com
 | `appimage` | ubuntu | `scripts/make-appimage.sh` | `biblia-sagrada-appimage` |
 | `windows` | windows-latest | `cargo build --release --locked` + ZIP | `biblia-sagrada-windows` |
 | `macos` | macos-latest | `cargo build --release --locked` + `.app`/`.dmg` | `biblia-sagrada-macos` |
+| `flatpak` | ubuntu | `flatpak-builder` (manifest em `packaging/`) | `biblia-sagrada-flatpak` |
+| `audit` | ubuntu | `cargo audit` | — |
+| `release` | ubuntu | publica os artefatos na GitHub Release (**só em tags**) | — |
 
-Não há publicação automática: baixe os artefatos e anexe-os à Release
-manualmente, conforme a §6. macOS exige runner macOS (não é possível
+A publicação é automática: em push de tag, o job `release` anexa todos os
+pacotes à GitHub Release (ver §6). macOS exige runner macOS (não é possível
 cross-compilar no Linux: SDK/ferramentas Apple e licença).
 
 ## 4. Configuração de empacotamento
@@ -98,16 +103,16 @@ I/O. Os arquivos de ícone e o `.desktop` estão sincronizados com `assets/`.
 ```sh
 # Debian (.deb) — o cargo-deb já compila em modo release
 cargo deb
-# saída: target/debian/biblia-sagrada_1.4.0-1_amd64.deb
+# saída: target/debian/biblia-sagrada_<versão>-1_amd64.deb
 
 # RPM (.rpm) — o cargo-rpm já compila em modo release
 cargo rpm build
-# saída: target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-1.4.0-1.x86_64.rpm
-# fonte: target/release/rpmbuild/SRPMS/biblia-sagrada-1.4.0-1.src.rpm
+# saída: target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
+# fonte: target/release/rpmbuild/SRPMS/biblia-sagrada-<versão>-1.src.rpm
 
 # AppImage (Linux universal; compila em release e baixa o appimagetool)
 scripts/make-appimage.sh
-# saída: target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage
+# saída: target/appimage/biblia-sagrada-<versão>-x86_64.AppImage
 # SMOKE_TEST=1 scripts/make-appimage.sh  # valida inicialização sob Xvfb
 
 # Windows e macOS: gerados nos jobs windows/macos do GitHub Actions.
@@ -117,26 +122,26 @@ scripts/make-appimage.sh
 Conferências rápidas antes de publicar:
 
 ```sh
-dpkg-deb -I target/debian/biblia-sagrada_1.4.0-1_amd64.deb | grep -i depends
-dpkg-deb -c target/debian/biblia-sagrada_1.4.0-1_amd64.deb
+dpkg-deb -I target/debian/biblia-sagrada_<versão>-1_amd64.deb | grep -i depends
+dpkg-deb -c target/debian/biblia-sagrada_<versão>-1_amd64.deb
 
-rpm -qp --requires target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-1.4.0-1.x86_64.rpm
-rpm -qpl target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-1.4.0-1.x86_64.rpm
+rpm -qp --requires target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
+rpm -qpl target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
 
-file target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage
+file target/appimage/biblia-sagrada-<versão>-x86_64.AppImage
 ```
 
 **Nomes de arquivos esperados:**
 
 | Pacote | Caminho |
 | --- | --- |
-| `.deb` | `target/debian/biblia-sagrada_1.4.0-1_amd64.deb` |
-| `.rpm` binário | `target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-1.4.0-1.x86_64.rpm` |
-| `.rpm` fonte (opcional) | `target/release/rpmbuild/SRPMS/biblia-sagrada-1.4.0-1.src.rpm` |
-| AppImage | `target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage` |
-| Windows ZIP (CI) | `biblia-sagrada-1.4.0-x86_64-windows.zip` |
-| macOS `.app` em ZIP (CI) | `biblia-sagrada-1.4.0-macos.app.zip` |
-| macOS `.dmg` (CI) | `biblia-sagrada-1.4.0.dmg` |
+| `.deb` | `target/debian/biblia-sagrada_<versão>-1_amd64.deb` |
+| `.rpm` binário | `target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm` |
+| `.rpm` fonte (opcional) | `target/release/rpmbuild/SRPMS/biblia-sagrada-<versão>-1.src.rpm` |
+| AppImage | `target/appimage/biblia-sagrada-<versão>-x86_64.AppImage` |
+| Windows ZIP (CI) | `biblia-sagrada-<versão>-x86_64-windows.zip` |
+| macOS `.app` em ZIP (CI) | `biblia-sagrada-<versão>-macos.app.zip` |
+| macOS `.dmg` (CI) | `biblia-sagrada-<versão>.dmg` |
 
 O sufixo `-1` é a revisão padrão do `cargo-deb` e a release padrão do
 `rpmbuild`. O asset de `1.0.0` (`biblia-sagrada_1.0.0_amd64.deb`, sem `-1`) veio
@@ -144,45 +149,56 @@ do empacotamento anterior; não assuma esse formato para a nova release.
 
 > Se o ambiente não tiver FUSE (`libfuse.so.2` ausente, ainda que `/dev/fuse`
 > exista), o appimagetool é executado com `--appimage-extract-and-run`. Isso foi
-> verificado localmente na 1.4.0; o AppImage gerado é padrão e não depende dessa
+> verificado localmente na <versão>; o AppImage gerado é padrão e não depende dessa
 > opção para quem o executa em uma distro com FUSE.
 
-## 6. Tag e publicação no GitHub (somente coordenador)
+## 6. Tag e publicação no GitHub (automática via CI)
 
-Baixe os artefatos dos jobs `deb`, `rpm`, `appimage`, `windows` e `macos` e
-coloque-os em um mesmo diretório antes de rodar:
-
-```sh
-git tag -a 1.4.0 -m "Release 1.4.0"
-git push origin 1.4.0
-
-gh release create 1.4.0 \
-  target/debian/biblia-sagrada_1.4.0-1_amd64.deb \
-  target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-1.4.0-1.x86_64.rpm \
-  target/release/rpmbuild/SRPMS/biblia-sagrada-1.4.0-1.src.rpm \
-  target/appimage/biblia-sagrada-1.4.0-x86_64.AppImage \
-  biblia-sagrada-1.4.0-x86_64-windows.zip \
-  biblia-sagrada-1.4.0-macos.app.zip \
-  biblia-sagrada-1.4.0.dmg \
-  --title "# 📢 Version 1.4.0 - Release Notes" \
-  --notes "Leitura offline da Bíblia Sagrada King James em Português. Busca, favoritos, anotações, referências, histórico, impressão e compartilhamento — veja CHANGELOG.md. Pacotes: .deb, .rpm, AppImage (Linux), ZIP (Windows) e .app/.dmg (macOS)."
-```
-
-Se não quiser publicar o SRPM, remova a terceira linha de arquivo. A publicação
-continua manual; o CI apenas faz upload de artefatos. Conferência final:
+Com a versão bumpada e o PR mergeado na `main`, basta criar e empurrar a
+tag anotada **idêntica** à versão do `Cargo.toml` (o job `version` reprova
+tag divergente, #124):
 
 ```sh
-gh release view
-gh release list
+git tag -a <versão> -m "Release <versão>"
+git push origin <versão>
 ```
+
+O workflow roda todos os jobs de pacote e o job `release` publica a GitHub
+Release com `.deb`, `.rpm`, SRPM, AppImage, ZIP Windows, macOS `.app`/`.dmg`
+e `.flatpak` (notas geradas automaticamente). Conferência final:
+
+```sh
+gh release view <versão>
+gh run list --branch <versão> --limit 3
+```
+
+Depois, atualize o repositório APT (§7) e feche as issues da rodada no PR.
 
 ## 7. Checklist do coordenador
 
 - [ ] `cargo fmt --all -- --check`
 - [ ] `cargo clippy --all-targets -- -D warnings`
 - [ ] `cargo test --locked`
+- [ ] `scripts/check-version.sh` (Cargo ↔ `X-AppVersion` dos dois `.desktop`)
 - [ ] `cargo build --release` e capturas de tela
 - [ ] `cargo deb`, `cargo rpm build` e `scripts/make-appimage.sh`
-- [ ] Jobs `windows` e `macos` verdes, com artefatos baixados
-- [ ] `CHANGELOG.md` revisado com as issues #28/#29/#30/#32/#38/#41/#42
-- [ ] PR, merge, tag `1.4.0`, release com todos os pacotes e fechamento das issues
+- [ ] Jobs `windows`, `macos` e `flatpak` verdes no CI do PR
+- [ ] `CHANGELOG.md` revisado com as issues da rodada
+- [ ] PR mergeado, tag `<versão>` empurrada, Release do CI conferida
+- [ ] APT atualizado (§8) e issues da rodada fechadas
+
+## 8. Repositório APT (após a Release)
+
+Baixe o `.deb` da Release recém-publicada e rode, numa branch `apt/<versão>`
+a partir da `origin/main`:
+
+```sh
+rm -f apt/pool/main/b/biblia-sagrada/biblia-sagrada_<versão-anterior>-1_amd64.deb
+APT_GPG_PRIVATE_KEY="$(cat <chave-privada>)" APT_GPG_KEYID=<keyid> \
+  bash scripts/build-apt-repo.sh apt <deb-baixado>.deb
+```
+
+Verifique `Version:` no `Packages` gerado e a assinatura do `InRelease`
+(`gpg --verify`), abra o PR `apt: publicar <versão>`, mergeie e confira
+`https://noejunior299.github.io/biblia-sagrada/apt` servindo a nova versão.
+Detalhes e pré-requisitos em `docs/apt-repo.md`.

@@ -6,8 +6,13 @@
 > abaixo; o restante segue `docs/rust-api-contract.md` e
 > `docs/rust-migration-spec.md`.
 
+> **Status (atualizado):** documento histórico da rodada #58/#59. A **Fase 2**
+> abaixo foi entregue nas rodadas seguintes (UI de planos/favoritos, `#90`–`#105`,
+> marcadores por trecho `#108`, `.ics` `#95`); o texto original da proposta segue
+> preservado para contexto das decisões.
+
 Branch: `agent/issue-58`. Escopo entregue nesta rodada (**Fase 1**); a
-**Fase 2** está documentada no fim e **não** foi implementada.
+**Fase 2** está documentada no fim e **não** foi implementada **nesta rodada**.
 
 ---
 
@@ -29,7 +34,7 @@ Branch: `agent/issue-58`. Escopo entregue nesta rodada (**Fase 1**); a
 
 ## 1. Faseamento
 
-| | Fase 1 (entregue) | Fase 2 (documentada, não implementada) |
+| | Fase 1 (entregue) | Fase 2 (documentada; entregue depois) |
 |---|---|---|
 | **#58** | migration `favoritos.cor` + `tags`/`favorito_tags`; API de cor/tag; filtro/ordenação; `toggle_favorito` compat; export/import `VERSAO_EXPORTACAO` bump + retrocompat; schema bump; testes | UI escolher cor; realce no texto; filtros/ordenação na UI; `marcadores` por trecho (`inicio`/`fim`); `.ics`? (n/a) |
 | **#59** | migration `planos_leitura`, `plano_itens(dia,livro_id,capitulo)`, `plano_progresso`; planos embutidos offline + custom; `plano_hoje`, `marcar_concluido`, `progresso`, `reiniciar`; export/import; testes | Tela do plano (hoje, checklist, %, streak, reiniciar, atalho); `.ics` (separado); notificações; UI custom builder; repetição semanal |

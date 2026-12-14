@@ -74,24 +74,24 @@ empacota, com `Compress-Archive`, o `biblia-sagrada.exe` junto de
 `README.md` e `LICENSE` em:
 
 ```
-biblia-sagrada-1.4.0-x86_64-windows.zip
+biblia-sagrada-<versão>-x86_64-windows.zip
 ```
 
 O `.desktop` é incluído como referência/documentação (o formato é
 Freedesktop.org e não é usado pelo Windows). Um atalho real no menu Iniciar,
 `.msi`/`.exe` instalador e assinatura de código **não** foram implementados.
-O ZIP é apenas um artefato de CI; não há publicação automática.
+O ZIP é publicado na GitHub Release pelo job `release` em push de tag (ver `docs/release.md`).
 
 ## macOS
 
 O job `macos` roda em `macos-latest` e produz:
 
-- `BibliaSagrada.app` (ZIP: `biblia-sagrada-1.4.0-macos.app.zip`), com
+- `BibliaSagrada.app` (ZIP: `biblia-sagrada-<versão>-macos.app.zip`), com
   `Contents/MacOS/biblia-sagrada`, `Info.plist` com
-  `CFBundleIdentifier=io.github.noejunior299.biblia-sagrada`, versão `1.4.0`
+  `CFBundleIdentifier=io.github.noejunior299.biblia-sagrada`, versão do app
   e ícone `biblia-sagrada.icns` gerado por `iconutil` a partir dos PNG em
   `assets/`;
-- `biblia-sagrada-1.4.0.dmg`, criado com `hdiutil create -format UDZO`.
+- `biblia-sagrada-<versão>.dmg`, criado com `hdiutil create -format UDZO`.
 
 É aplicada assinatura ad-hoc (`codesign --sign -`) apenas para que o bundle
 seja válido no runner. **Não há assinatura de desenvolvedor nem notarização**;

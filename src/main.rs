@@ -1,9 +1,10 @@
-// Alguns tipos e métodos da camada de dados fazem parte da API pública da
-// migração e serão usados por telas/exportações seguintes.
-#![allow(dead_code)]
-
 mod a11y;
 mod app;
+// A camada de dados é a API pública do contrato de migração
+// (docs/rust-api-contract.md): modelos, campos e variantes fazem parte do
+// contrato mesmo quando a UI ainda não consome tudo. O allow fica escopado
+// a este módulo — app/ui/a11y/theme/native_menu seguem limpos sem ele (#131).
+#[allow(dead_code)]
 mod data;
 mod native_menu;
 mod theme;
@@ -20,9 +21,9 @@ fn main() -> eframe::Result<()> {
     // A barra egui, o menu Arquivo/Navegação e os aceleradores de plataforma
     // (Ctrl+N, Ctrl+F, Ctrl+Shift+A, Ctrl+Shift+T, F11, Ctrl+Q) ficam em
     // `BibliaApp`; a tela cheia usa `ViewportCommand::Fullscreen`.
-    // #55: persistência de janela do eframe. `persist_window` restaura tamanho
-    // e posição; `persistence_path` guarda os dados ao lado do banco do app
-    // (efetivo com a feature `persistence`; harmless caso contrário).
+    // #55/#123: persistência de janela do eframe. A feature `persistence`
+    // está ligada no Cargo.toml: `persist_window` restaura tamanho e posição
+    // e `persistence_path` guarda o RON ao lado do banco do app.
     let persistencia = dirs::data_local_dir().map(|d| d.join("biblia-sagrada").join("eframe"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

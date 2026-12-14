@@ -7,6 +7,12 @@ on:
   push:
   pull_request:
 
+# #130: cancela runs duplicadas do mesmo push/PR (eram observadas 2 runs por
+# evento). Tags de release nunca são canceladas no meio.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: read
 
@@ -36,8 +42,42 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "CARGO_PKG_VERSION=${CARGO_PKG_VERSION}" >> "$GITHUB_ENV"
       - name: Verificar env.VERSION == CARGO_PKG_VERSION
-        # scripts/check-version.sh compara env.VERSION com CARGO_PKG_VERSION.
+        # scripts/check-version.sh compara env.VERSION com CARGO_PKG_VERSION
+        # e o X-AppVersion dos .desktop (#133).
         run: scripts/check-version.sh
+      - name: Verificar tag == VERSION (em push de tag)
+        # #124: sem isto, a tag 1.4.10 com Cargo.toml em 1.4.9 publicaria
+        # uma Release 1.4.10 com artefatos 1.4.9.
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${TAG}" != "${VERSION}" ]]; then
+            echo "ERRO: tag ${TAG} != versão do Cargo.toml (${VERSION}); recusando publicar release divergente" >&2
+            exit 1
+          fi
+          echo "OK: tag ${TAG} == VERSION"
+
+  # #136: segurança da cadeia de dependências. `cargo audit` falha com
+  # advisory (RUSTSEC) conhecido no Cargo.lock; avisos (unmaintained/yanked)
+  # não reprovam. `cargo deny` completo exigiria config de licenças/bans —
+  # avaliar quando a árvore estabilizar.
+  audit:
+    name: audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        # Exceções justificadas (#136): quick-xml 0.30 transitivo via
+        # wayland-scanner/zbus_xml (winit/muda do eframe 0.31); a correção
+        # (>=0.41) exige bump do eframe. Parsing de XML Wayland/D-Bus do
+        # sistema, não entrada do usuário. Revisar a cada bump do eframe.
+        run: cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 
   fmt:
     name: fmt

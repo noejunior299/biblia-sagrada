@@ -1,0 +1,5 @@
+# #135: toolchain pinada para build reproduzível (local e CI usam a mesma).
+# O CI instala via dtolnay/rust-toolchain@stable e o rustup resolve este pin.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
