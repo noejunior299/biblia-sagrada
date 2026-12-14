@@ -40,5 +40,11 @@ modules:
         /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
       - sed -i 's|Exec=/usr/bin/biblia-sagrada|Exec=biblia-sagrada|'
         /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
+      # #122: ícone e classe da janela acompanham o app-id do Flatpak
+      # (o manifest instala o ícone como io.github...BibliaSagrada.png).
+      - sed -i 's|^Icon=.*|Icon=io.github.noejunior299.BibliaSagrada|'
+        /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
+      - sed -i 's|^StartupWMClass=.*|StartupWMClass=io.github.noejunior299.BibliaSagrada|'
+        /app/share/applications/io.github.noejunior299.BibliaSagrada.desktop
       - install -Dm644 icon-256.png
         /app/share/icons/hicolor/256x256/apps/io.github.noejunior299.BibliaSagrada.png

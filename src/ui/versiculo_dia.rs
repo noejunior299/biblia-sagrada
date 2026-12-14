@@ -12,7 +12,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = theme::palette(app.tema_efetivo());
     ui.add_space(24.0);
 
-    let (versiculo, nome_livro) = match app.db.versiculo_dia() {
+    let (versiculo, nome_livro) = match app.versiculo_do_dia() {
         Ok(Some(v)) => v,
         Ok(None) => {
             ui.label("Não há versículo do dia disponível.");

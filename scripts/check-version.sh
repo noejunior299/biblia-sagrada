@@ -42,4 +42,17 @@ if [[ "${VERSION}" != "${CARGO_PKG_VERSION}" ]]; then
   erro "env.VERSION (${VERSION}) != CARGO_PKG_VERSION (${CARGO_PKG_VERSION}); VERSION deve ser derivado de Cargo.toml ([package].version)"
 fi
 
+# #133: os .desktop declaram a versão do app em X-AppVersion (bump manual);
+# conferir assets/ e .rpm/ contra VERSION para não esquecer nenhum dos dois.
+for desktop in assets/biblia-sagrada.desktop .rpm/biblia-sagrada.desktop; do
+  versao_desktop="$(sed -n 's/^X-AppVersion=//p' "${desktop}" | head -n 1)"
+  printf '[check-version] X-AppVersion (%s)=%s\n' "${desktop}" "${versao_desktop}"
+  if [[ -z "${versao_desktop}" ]]; then
+    erro "${desktop} sem X-AppVersion"
+  fi
+  if [[ "${versao_desktop}" != "${VERSION}" ]]; then
+    erro "X-AppVersion de ${desktop} (${versao_desktop}) != VERSION (${VERSION}); atualize no bump de versão"
+  fi
+done
+
 printf '[check-version] OK: env.VERSION == CARGO_PKG_VERSION == %s\n' "${VERSION}"

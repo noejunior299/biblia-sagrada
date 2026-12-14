@@ -13,6 +13,14 @@ pub fn ui(ctx: &egui::Context, app: &mut BibliaApp) {
 
     status(ctx, app, &p);
 
+    // #121/#141: confirmações destrutivas têm prioridade sobre os modais.
+    if app.importacao_pendente.is_some() {
+        confirmar_importacao(ctx, app, &p);
+    }
+    if app.confirmar_fecho {
+        confirmar_fecho(ctx, app, &p);
+    }
+
     // Se o App tiver interpretado Esc como "fechar editor" enquanto a
     // confirmação de descarte estava aberta, reabre o rascunho: alterações
     // não salvas nunca desaparecem sem confirmação (#39).
@@ -55,6 +63,78 @@ pub fn ui(ctx: &egui::Context, app: &mut BibliaApp) {
         sobre(ctx, app, &p);
     } else if app.atalhos {
         atalhos(ctx, app, &p);
+    }
+}
+
+/// Confirmação de importação (#121): substitui todos os dados do usuário.
+/// Um backup automático é criado antes (ver `BibliaApp::executar_importacao`).
+fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
+    let Some(caminho) = app.importacao_pendente.clone() else {
+        return;
+    };
+    let mut importar = false;
+    let mut cancelar = false;
+    egui::Window::new("Importar dados?")
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(
+                "Importar substituirá favoritos, anotações, histórico, planos, tags e marcadores atuais pelos do arquivo:",
+            );
+            ui.label(egui::RichText::new(caminho.display().to_string()).strong());
+            ui.add_space(4.0);
+            ui.label("Um backup automático dos dados atuais será criado antes. Deseja continuar?");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancelar").clicked() {
+                    cancelar = true;
+                }
+                if theme::botao_primario(ui, "Importar e substituir", p).clicked() {
+                    importar = true;
+                }
+            });
+        });
+    if cancelar {
+        app.importacao_pendente = None;
+    }
+    if importar {
+        app.importacao_pendente = None;
+        app.executar_importacao(&caminho);
+    }
+}
+
+/// Confirmação ao fechar com rascunho não salvo (#141).
+fn confirmar_fecho(ctx: &egui::Context, app: &mut BibliaApp, _p: &Palette) {
+    let mut descartar = false;
+    let mut continuar = false;
+    egui::Window::new("Fechar com rascunho não salvo?")
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.label(
+                "Há alterações não salvas no editor de anotação. Fechar agora descarta o texto digitado.",
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Continuar editando").clicked() {
+                    continuar = true;
+                }
+                if ui.button("Descartar e sair").clicked() {
+                    descartar = true;
+                }
+            });
+        });
+    if continuar {
+        app.confirmar_fecho = false;
+    }
+    if descartar {
+        app.confirmar_fecho = false;
+        app.fecho_confirmado = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
@@ -589,7 +669,7 @@ fn textura_avatar(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     // #53: `estatisticas` não é `unwrap_or_default()`. Falha vira aviso;
     // não mostramos zeros como se não houvesse dados.
-    let (stats, stats_erro) = match app.db.estatisticas() {
+    let (stats, stats_erro) = match app.dados_em_cache("estatisticas", |db| db.estatisticas()) {
         Ok(stats) => (stats, None),
         Err(erro) => (
             crate::data::models::Estatisticas::default(),

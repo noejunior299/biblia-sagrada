@@ -349,6 +349,39 @@ impl SqliteBibliaService {
         Self::inicializar(Connection::open_in_memory()?, true).map(|(servico, _)| servico)
     }
 
+    /// Banco em memória a partir de um template semeado uma única vez (#129).
+    ///
+    /// A suíte reimportava os 31.102 versículos por teste (~10 min). Aqui a
+    /// semeadura acontece uma vez num arquivo em `temp_dir` (`OnceLock`) e
+    /// cada teste recebe uma cópia via backup API do SQLite; `inicializar`
+    /// roda sobre a cópia populada (migrações/FTS idempotentes, sem
+    /// reimportar nada).
+    #[cfg(test)]
+    pub(crate) fn open_in_memory_from_template() -> Result<Self> {
+        use std::sync::OnceLock;
+        static TEMPLATE: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let caminho = TEMPLATE.get_or_init(|| {
+            let caminho = std::env::temp_dir()
+                .join(format!("biblia-sagrada-template-{}.db", std::process::id()));
+            if !caminho.exists() {
+                let servico = Self::open_path(&caminho).expect("semear o template de testes");
+                drop(servico);
+                // Mescla o WAL no arquivo principal para o backup enxergar tudo.
+                if let Ok(conn) = Connection::open(&caminho) {
+                    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+            }
+            caminho
+        });
+        let origem = Connection::open(caminho.as_path())?;
+        let mut destino = Connection::open_in_memory()?;
+        {
+            let backup = rusqlite::backup::Backup::new(&origem, &mut destino)?;
+            backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
+        }
+        Self::inicializar(destino, true).map(|(servico, _)| servico)
+    }
+
     /// Inicialização comum a `open()` (carga síncrona) e `abrir_com_progresso()`
     /// (carga diferida, um livro por passo).
     fn inicializar(conn: Connection, importar_tudo: bool) -> Result<(Self, EstadoImportacao)> {
@@ -1387,9 +1420,23 @@ impl SqliteBibliaService {
 
     /// Itens de um plano; `dia` filtra um dia (1-based) se `Some`.
     /// Cada item traz `concluido` do `plano_progresso`.
+    ///
+    /// #119: num plano com `repetir` ao concluir, o progresso pertence ao
+    /// **ciclo atual**: só conta `plano_progresso` concluído a partir do
+    /// início do ciclo (`inicio` + voltas completas de `total_dias`). Sem
+    /// esse corte, ao ciclar para o dia 1 tudo reaparecia concluído e o
+    /// percentual ficava travado em 100%.
     pub fn plano_itens(&self, plano_id: i64, dia: Option<i32>) -> Result<Vec<PlanoItem>> {
+        let mut condicao_ciclo = String::new();
+        // A ordem dos `?` segue a ordem de aparição no SQL: o sub-select do
+        // `EXISTS` (ciclo) vem antes do `WHERE` (plano, dia opcional).
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(data_ciclo) = self.inicio_ciclo_atual(plano_id)? {
+            condicao_ciclo = " AND pp.concluido_em >= ?".to_string();
+            args.push(rusqlite::types::Value::Text(data_ciclo));
+        }
         let mut condicao = String::new();
-        let mut args: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(plano_id)];
+        args.push(rusqlite::types::Value::Integer(plano_id));
         if let Some(dia) = dia {
             condicao = " AND pi.dia = ?".to_string();
             args.push(rusqlite::types::Value::Integer(dia as i64));
@@ -1398,13 +1445,46 @@ impl SqliteBibliaService {
             "SELECT pi.plano_id, pi.dia, pi.livro_id, pi.capitulo, l.nome, l.abreviacao, \
              EXISTS(SELECT 1 FROM plano_progresso pp WHERE pp.plano_id = pi.plano_id \
                     AND pp.dia = pi.dia AND pp.livro_id = pi.livro_id \
-                    AND pp.capitulo = pi.capitulo) \
+                    AND pp.capitulo = pi.capitulo{condicao_ciclo}) \
              FROM plano_itens pi JOIN livros l ON l.id = pi.livro_id \
              WHERE pi.plano_id = ?{condicao} ORDER BY pi.dia, l.ordem, pi.capitulo"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let linhas = stmt.query_map(rusqlite::params_from_iter(args), plano_item_de)?;
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Início (`YYYY-MM-DD`) do ciclo atual de um plano com `repetir` (#119).
+    ///
+    /// Derivado do calendário de [`Self::dia_atual`]: `decorridos / total_dias`
+    /// voltas completas desde `inicio` (respeitando a pausa, que congela a
+    /// referência). `None` quando o plano não repete, não foi iniciado ou
+    /// não existe — sem corte por ciclo, todo o progresso conta.
+    fn inicio_ciclo_atual(&self, plano_id: i64) -> Result<Option<String>> {
+        let Some(plano) = self.plano(plano_id)? else {
+            return Ok(None);
+        };
+        let Some(inicio) = plano.inicio.as_deref().and_then(parse_data) else {
+            return Ok(None);
+        };
+        let (pausado, pausado_em, repetir) = self.estado_calendario_plano(plano_id)?;
+        if !repetir {
+            return Ok(None);
+        }
+        let total = plano.total_dias.max(1) as i64;
+        let hoje = Local::now().date_naive();
+        let referencia = if pausado {
+            pausado_em.as_deref().and_then(parse_data).unwrap_or(hoje)
+        } else {
+            hoje
+        };
+        let decorridos = (referencia - inicio).num_days().max(0);
+        let ciclo = decorridos / total;
+        Ok(Some(
+            (inicio + chrono::Duration::days(ciclo * total))
+                .format("%Y-%m-%d")
+                .to_string(),
+        ))
     }
 
     /// Dia atual (1-based). Calendário desde `inicio`; `None`/não iniciado = 1.
@@ -1962,30 +2042,36 @@ impl SqliteBibliaService {
         }
 
         let agora = Local::now().format("%Y%m%dT%H%M%S").to_string();
-        let mut saida = String::new();
-        saida.push_str("BEGIN:VCALENDAR\r\n");
-        saida.push_str("VERSION:2.0\r\n");
-        saida.push_str("PRODID:-//Biblia Sagrada//Plano de leitura//PT-BR\r\n");
-        saida.push_str("CALSCALE:GREGORIAN\r\n");
+        let mut linhas: Vec<String> = vec![
+            "BEGIN:VCALENDAR".to_string(),
+            "VERSION:2.0".to_string(),
+            "PRODID:-//Biblia Sagrada//Plano de leitura//PT-BR".to_string(),
+            "CALSCALE:GREGORIAN".to_string(),
+        ];
         for (dia, capitulos) in por_dia {
             let data = inicio + chrono::Duration::days((dia - 1) as i64);
-            saida.push_str("BEGIN:VEVENT\r\n");
-            saida.push_str(&format!(
-                "UID:biblia-sagrada-plano-{plano_id}-{dia}@local\r\n"
-            ));
-            saida.push_str(&format!("DTSTAMP:{agora}\r\n"));
-            saida.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", data.format("%Y%m%d")));
-            saida.push_str(&format!(
-                "SUMMARY:{}\r\n",
+            linhas.push("BEGIN:VEVENT".to_string());
+            linhas.push(format!("UID:biblia-sagrada-plano-{plano_id}-{dia}@local"));
+            linhas.push(format!("DTSTAMP:{agora}"));
+            linhas.push(format!("DTSTART;VALUE=DATE:{}", data.format("%Y%m%d")));
+            linhas.push(format!(
+                "SUMMARY:{}",
                 escapar_ics(&format!("{} — dia {dia}", plano.nome))
             ));
-            saida.push_str(&format!(
-                "DESCRIPTION:{}\r\n",
+            linhas.push(format!(
+                "DESCRIPTION:{}",
                 escapar_ics(&capitulos.join(", "))
             ));
-            saida.push_str("END:VEVENT\r\n");
+            linhas.push("END:VEVENT".to_string());
         }
-        saida.push_str("END:VCALENDAR\r\n");
+        linhas.push("END:VCALENDAR".to_string());
+        // #139: RFC 5545 — nenhuma linha lógica passa de 75 octetos; as
+        // continuações são dobradas com CRLF + um espaço inicial.
+        let mut saida = String::new();
+        for linha in &linhas {
+            saida.push_str(&dobrar_linha_ics(linha));
+            saida.push_str("\r\n");
+        }
         Ok(saida)
     }
 
@@ -2492,6 +2578,20 @@ impl SqliteBibliaService {
             })?;
             linhas.collect::<std::result::Result<Vec<_>, _>>()?
         };
+        // #120: capítulos marcados como lidos faziam parte do progresso,
+        // mas não viajavam no export (sumiam no round-trip).
+        let capitulos_lidos: Vec<Value> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT livro_id, capitulo FROM capitulos_lidos ORDER BY livro_id, capitulo",
+            )?;
+            let linhas = stmt.query_map([], |r| {
+                Ok(json!({
+                    "livro_id": r.get::<_, i64>(0)?,
+                    "capitulo": r.get::<_, i32>(1)?,
+                }))
+            })?;
+            linhas.collect::<std::result::Result<Vec<_>, _>>()?
+        };
 
         let cfg = self.configuracoes()?;
         let documento = json!({
@@ -2501,6 +2601,7 @@ impl SqliteBibliaService {
             "anotacoes": anotacoes,
             "historico": historico,
             "historico_versiculos": historico_versiculos,
+            "capitulos_lidos": capitulos_lidos,
             "marcadores_trecho": self.exportar_marcadores_trecho()?,
             "planos_leitura": self.exportar_planos()?,
             "configuracoes": {
@@ -2513,6 +2614,13 @@ impl SqliteBibliaService {
                 "notificacao_versiculo_dia": cfg.notificacao_versiculo_dia,
                 "notificacao_plano": cfg.notificacao_plano,
                 "formato_exportacao": cfg.formato_exportacao,
+                // #120: restantes de `Configuracoes` que ficavam de fora.
+                "reduce_motion": cfg.reduce_motion,
+                "escala_global": cfg.escala_global,
+                "busca_limite": cfg.busca_limite,
+                "busca_escopo": cfg.busca_escopo,
+                "atalho_proximo_capitulo": cfg.atalho_proximo_capitulo,
+                "atalho_capitulo_anterior": cfg.atalho_capitulo_anterior,
             },
         });
         let conteudo = serde_json::to_string_pretty(&documento)?;
@@ -2575,6 +2683,8 @@ impl SqliteBibliaService {
                     }))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            // #120: pausa/repetição do plano não viajavam no export.
+            let (pausado, pausado_em, repetir) = self.estado_calendario_plano(p.id)?;
             out.push(json!({
                 "id": p.id,
                 "slug": p.slug,
@@ -2584,6 +2694,9 @@ impl SqliteBibliaService {
                 "total_dias": p.total_dias,
                 "inicio": p.inicio,
                 "criado_em": p.criado_em,
+                "pausado": pausado,
+                "pausado_em": pausado_em,
+                "repetir": repetir,
                 "itens": itens,
                 "progresso": progresso,
             }));
@@ -2957,6 +3070,36 @@ impl SqliteBibliaService {
             )?;
         }
 
+        // #120: capítulos lidos; ausente em exports antigos => mantém os atuais.
+        if documento
+            .get("capitulos_lidos")
+            .is_some_and(|v| !v.is_null())
+        {
+            tx.execute("DELETE FROM capitulos_lidos", [])?;
+            for (i, item) in lista(&documento, "capitulos_lidos")?.iter().enumerate() {
+                let ctx = format!("capitulos_lidos[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let livro_id = campo_id(obj, "livro_id", &ctx)?;
+                let capitulo = campo_id(obj, "capitulo", &ctx)?;
+                let existe: i64 = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                    params![livro_id],
+                    |r| r.get(0),
+                )?;
+                if existe == 0 {
+                    return Err(BibliaError::Outro(format!(
+                        "{ctx}: livro {livro_id} não existe"
+                    )));
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO capitulos_lidos (livro_id, capitulo) VALUES (?1, ?2)",
+                    params![livro_id, capitulo],
+                )?;
+            }
+        }
+
         // Planos de leitura (#59): só substitui se a chave estiver presente
         // (retrocompat: exports v1 não têm `planos_leitura`).
         if documento
@@ -2977,10 +3120,15 @@ impl SqliteBibliaService {
                     .get("embutido")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                // #120: `pausado`/`pausado_em`/`repetir` retrocompatíveis
+                // (ausentes em exports antigos => defaults do schema).
+                let pausado = obj.get("pausado").and_then(Value::as_bool).unwrap_or(false);
+                let repetir = obj.get("repetir").and_then(Value::as_bool).unwrap_or(false);
                 tx.execute(
                     "INSERT OR REPLACE INTO planos_leitura \
-                     (id, slug, nome, descricao, embutido, total_dias, inicio, criado_em) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, CURRENT_TIMESTAMP))",
+                     (id, slug, nome, descricao, embutido, total_dias, inicio, criado_em, \
+                      pausado, pausado_em, repetir) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, CURRENT_TIMESTAMP), ?9, ?10, ?11)",
                     params![
                         obj.get("id").and_then(Value::as_i64),
                         obj.get("slug").and_then(Value::as_str),
@@ -2990,6 +3138,9 @@ impl SqliteBibliaService {
                         total_dias,
                         obj.get("inicio").and_then(Value::as_str),
                         obj.get("criado_em").and_then(Value::as_str),
+                        pausado,
+                        obj.get("pausado_em").and_then(Value::as_str),
+                        repetir,
                     ],
                 )?;
                 let plano_id = tx.last_insert_rowid();
@@ -3582,7 +3733,8 @@ mod testes {
     use super::*;
 
     fn servico() -> SqliteBibliaService {
-        SqliteBibliaService::open_in_memory().expect("abrir banco em memória")
+        // #129: cópia do template semeado uma vez (não reimporta a Bíblia).
+        SqliteBibliaService::open_in_memory_from_template().expect("abrir banco em memória")
     }
 
     #[test]
@@ -5083,6 +5235,88 @@ mod testes {
     }
 
     #[test]
+    fn repetir_ciclo_atual_ignora_progresso_anterior() {
+        let s = servico();
+        let id = s.criar_plano("Ciclo", None).unwrap();
+        s.adicionar_plano_item(id, 1, 1, 1).unwrap();
+        s.adicionar_plano_item(id, 2, 1, 2).unwrap();
+        s.set_plano_repetir(id, true).unwrap();
+        let hoje = chrono::Local::now().date_naive();
+        // Início há 5 dias num plano de 2 dias: decorridos=5, o ciclo atual
+        // (2) começou há 1 dia e o dia atual é 2.
+        let cinco_atras = (hoje - chrono::Duration::days(5))
+            .format("%Y-%m-%d")
+            .to_string();
+        s.conn
+            .execute(
+                "UPDATE planos_leitura SET inicio = ?1 WHERE id = ?2",
+                params![cinco_atras, id],
+            )
+            .unwrap();
+        assert_eq!(s.plano_hoje(id).unwrap().unwrap().dia, 2);
+        // Progresso concluído há 3 dias (ciclo anterior) não pode contar.
+        let tres_atras = (hoje - chrono::Duration::days(3))
+            .format("%Y-%m-%d 12:00:00")
+            .to_string();
+        s.conn
+            .execute(
+                "INSERT INTO plano_progresso (plano_id, dia, livro_id, capitulo, concluido_em) \
+                 VALUES (?1, 1, 1, 1, ?2)",
+                params![id, tres_atras],
+            )
+            .unwrap();
+        assert!(
+            !s.plano_itens(id, Some(1)).unwrap()[0].concluido,
+            "progresso do ciclo anterior não conta no ciclo atual"
+        );
+        assert_eq!(s.progresso(id).unwrap().percentual, 0.0);
+        // Concluir no ciclo atual conta normalmente.
+        s.marcar_concluido(id, 1, 1, 1, true).unwrap();
+        assert!(s.plano_itens(id, Some(1)).unwrap()[0].concluido);
+        assert_eq!(s.progresso(id).unwrap().percentual, 50.0);
+    }
+
+    #[test]
+    fn exportar_importar_preserva_capitulos_lidos_flags_e_config() {
+        let s = servico();
+        s.marcar_capitulo_lido(1, 1, true).unwrap();
+        s.marcar_capitulo_lido(1, 2, true).unwrap();
+        let plano_id = s.criar_plano("RoundTrip", None).unwrap();
+        s.adicionar_plano_item(plano_id, 1, 1, 1).unwrap();
+        s.set_plano_repetir(plano_id, true).unwrap();
+        s.pausar_plano(plano_id).unwrap();
+        s.set_configuracao("reduce_motion", "true").unwrap();
+        s.set_configuracao("escala_global", "1.5").unwrap();
+        s.set_configuracao("atalho_proximo_capitulo", "N").unwrap();
+        s.set_configuracao("atalho_capitulo_anterior", "P").unwrap();
+        s.set_configuracao("busca_escopo", "favoritos").unwrap();
+        s.set_configuracao("busca_limite", "25").unwrap();
+
+        let caminho = std::env::temp_dir().join("biblia-sagrada-roundtrip120-teste.json");
+        s.exportar(&caminho).unwrap();
+        // Desfaz tudo e importa de volta.
+        s.marcar_capitulo_lido(1, 1, false).unwrap();
+        s.marcar_capitulo_lido(1, 2, false).unwrap();
+        s.retomar_plano(plano_id).unwrap();
+        s.set_plano_repetir(plano_id, false).unwrap();
+        s.set_configuracao("escala_global", "1.0").unwrap();
+        s.importar(&caminho).unwrap();
+
+        assert!(s.capitulo_lido(1, 1).unwrap());
+        assert!(s.capitulo_lido(1, 2).unwrap());
+        assert!(s.plano_pausado(plano_id).unwrap());
+        assert!(s.plano_repetir(plano_id).unwrap());
+        let cfg = s.configuracoes().unwrap();
+        assert!(cfg.reduce_motion);
+        assert!((cfg.escala_global - 1.5).abs() < 0.001);
+        assert_eq!(cfg.atalho_proximo_capitulo, "N");
+        assert_eq!(cfg.atalho_capitulo_anterior, "P");
+        assert_eq!(cfg.busca_escopo, "favoritos");
+        assert_eq!(cfg.busca_limite, 25);
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
     fn tags_em_anotacoes_e_relatorio() {
         let s = servico();
         s.salvar_anotacao(1, "Reflexão", "conteúdo").unwrap();
@@ -5308,8 +5542,37 @@ mod testes {
     }
 
     #[test]
+    fn plano_ics_dobra_linhas_longas() {
+        let s = servico();
+        // Nome e descrição longos o bastante para estourar 75 octetos.
+        let id = s
+            .criar_plano(
+                "Plano de leitura anual com nome deliberadamente muito longo para testar",
+                None,
+            )
+            .unwrap();
+        for capitulo in 1..=30 {
+            s.adicionar_plano_item(id, 1, 1, capitulo).unwrap();
+        }
+        let ics = s.plano_ics(id).unwrap();
+        assert!(ics.ends_with("END:VCALENDAR\r\n"));
+        // RFC 5545: nenhuma linha física passa de 75 octetos.
+        for linha in ics.split("\r\n") {
+            assert!(
+                linha.len() <= 75,
+                "linha do .ics com {} octetos: {linha:?}",
+                linha.len()
+            );
+        }
+        // Desdobrar (remover CRLF + espaço) reconstrói as linhas lógicas.
+        let desdobrado = ics.replace("\r\n ", "");
+        assert!(desdobrado.contains("SUMMARY:Plano de leitura anual"));
+        assert!(desdobrado.contains("DESCRIPTION:Gn 1\\, Gn 2"));
+    }
+
+    #[test]
     fn capitulo_lido_sincroniza_planos() {
-        let s = SqliteBibliaService::open_in_memory().unwrap();
+        let s = SqliteBibliaService::open_in_memory_from_template().unwrap();
         let plano = s.plano_por_slug("biblia-1-ano").unwrap().unwrap();
         let item = s.plano_itens(plano.id, Some(1)).unwrap().remove(0);
         let antes = s.progresso(plano.id).unwrap().itens_concluidos;
@@ -5340,7 +5603,7 @@ mod testes {
 
     #[test]
     fn marcar_concluido_marca_capitulo_lido() {
-        let s = SqliteBibliaService::open_in_memory().unwrap();
+        let s = SqliteBibliaService::open_in_memory_from_template().unwrap();
         // Plano custom evita sobreposição com os embutidos.
         let plano = s.criar_plano("Teste", None).unwrap();
         s.adicionar_plano_item(plano, 1, 1, 1).unwrap();
@@ -5554,6 +5817,40 @@ fn agora_iso_local() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 /// Escapa texto para propriedades `.ics` (RFC 5545 §3.3.11).
+/// Dobra uma linha lógica do `.ics` em linhas físicas de até 75 octetos
+/// (RFC 5545 §3.1): a primeira leva até 75 octetos; as continuações levam
+/// um espaço inicial e até 74 octetos, sempre em fronteira de caractere.
+fn dobrar_linha_ics(linha: &str) -> String {
+    if linha.len() <= 75 {
+        return linha.to_string();
+    }
+    let mut saida = String::new();
+    let mut resto = linha;
+    let mut primeiro = true;
+    while !resto.is_empty() {
+        let limite = if primeiro { 75 } else { 74 };
+        if resto.len() <= limite {
+            if !primeiro {
+                saida.push(' ');
+            }
+            saida.push_str(resto);
+            break;
+        }
+        let mut corte = limite;
+        while !resto.is_char_boundary(corte) {
+            corte -= 1;
+        }
+        if !primeiro {
+            saida.push(' ');
+        }
+        saida.push_str(&resto[..corte]);
+        saida.push_str("\r\n");
+        resto = &resto[corte..];
+        primeiro = false;
+    }
+    saida
+}
+
 fn escapar_ics(texto: &str) -> String {
     texto
         .replace('\\', "\\\\")

@@ -11,7 +11,9 @@ name = "biblia-sagrada"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.31"
+# #123: `persistence` liga o `persist_window` (tamanho/posição via RON em
+# `persistence_path`); sem ela a flag era no-op silencioso.
+eframe = { version = "0.31", features = ["persistence"] }
 egui = "0.31"
 rusqlite = { version = "0.32", features = ["bundled", "backup", "functions"] }
 serde = { version = "1", features = ["derive"] }

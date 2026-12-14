@@ -61,4 +61,4 @@ Resolução do livro: abreviação exata (maior prioridade) → nome completo do
 
 ## Schema/migração
 
-`CREATE TABLE IF NOT EXISTS historico_versiculos` e o índice `idx_historico_versiculos_versiculo` foram adicionados ao `SCHEMA_SQL`. Bancos existentes ganham a tabela sem perda de dados; `PRAGMA user_version` permanece em 1 (compatibilidade com os testes atuais).
+`CREATE TABLE IF NOT EXISTS historico_versiculos` e o índice `idx_historico_versiculos_versiculo` foram adicionados ao `SCHEMA_SQL`. Bancos existentes ganham a tabela sem perda de dados. (Nota atual: o schema evoluiu depois — `PRAGMA user_version` está em **5** (`VERSAO_SCHEMA`, migrações aditivas v1→v5 em `src/data/service.rs`); esta frase refletia apenas o estado da issue original.)

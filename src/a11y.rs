@@ -59,11 +59,6 @@ pub fn widget_info(
     let _ = ativo; // `ativo` reservado para estados custom; `enabled` já vem do egui.
 }
 
-/// `widget_info` para botão.
-pub fn botao(resposta: &egui::Response, rotulo: impl Into<String>) {
-    widget_info(resposta, egui::WidgetType::Button, rotulo, true);
-}
-
 /// `widget_info` para item selecionável (versículo, aba, favorito).
 pub fn selecionavel(resposta: &egui::Response, rotulo: impl Into<String>, selecionado: bool) {
     let rotulo = rotulo.into();
@@ -78,6 +73,10 @@ pub fn selecionavel(resposta: &egui::Response, rotulo: impl Into<String>, seleci
 }
 
 /// Contraste WCAG entre duas cores (1.0 = idêntico; ≥4.5 AA texto; ≥3 AA não-texto).
+///
+/// #140: usado pelos testes de contraste do `theme`; o cálculo ignora alfa —
+/// compor antes com [`compor_sobre`] quando a cor for translúcida (Vidro).
+#[cfg(test)]
 pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
     let la = luminance(a);
     let lb = luminance(b);
@@ -85,8 +84,29 @@ pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Compõe `frente` (possivelmente translúcida) sobre `fundo` opaco (#140).
+///
+/// É assim que o olho vê superfícies translúcidas (tema Vidro): o contraste
+/// real é o da cor composta, não o do RGBA cru.
+#[cfg(test)]
+pub fn compor_sobre(frente: egui::Color32, fundo: egui::Color32) -> egui::Color32 {
+    // `Color32` guarda RGB **pré-multiplicado** pelo alfa; desmultiplicar
+    // antes de compor, senão o alfa incide duas vezes (o `rule` do Vidro
+    // parecia bem mais escuro do que o olho vê).
+    let [fr, fg, fb, fa] = frente.to_srgba_unmultiplied();
+    let [br, bg, bb, _] = fundo.to_srgba_unmultiplied();
+    let alfa = fa as f32 / 255.0;
+    let canal = |f: u8, b: u8| -> u8 {
+        (f as f32 * alfa + b as f32 * (1.0 - alfa))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    egui::Color32::from_rgb(canal(fr, br), canal(fg, bg), canal(fb, bb))
+}
+
 /// Luminância relativa WCAG (sRGB → linear).
-pub fn luminance(c: egui::Color32) -> f32 {
+#[cfg(test)]
+fn luminance(c: egui::Color32) -> f32 {
     fn canal(v: u8) -> f32 {
         let s = v as f32 / 255.0;
         if s <= 0.03928 {
@@ -102,12 +122,13 @@ pub fn luminance(c: egui::Color32) -> f32 {
 }
 
 /// Limite WCAG AA para texto normal.
+#[cfg(test)]
 pub const CONTRASTE_AA_TEXTO: f32 = 4.5;
-/// Limite WCAG AA para texto grande.
-pub const CONTRASTE_AA_GRANDE: f32 = 3.0;
 /// Limite WCAG AA para contraste de não-texto (1.4.11).
+#[cfg(test)]
 pub const CONTRASTE_AA_NAO_TEXTO: f32 = 3.0;
 /// Limite WCAG AAA para texto normal (alto contraste).
+#[cfg(test)]
 pub const CONTRASTE_AAA_TEXTO: f32 = 7.0;
 
 #[cfg(test)]

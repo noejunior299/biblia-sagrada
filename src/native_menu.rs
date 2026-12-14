@@ -28,12 +28,14 @@ pub const MAX_FILA_MENU: usize = 1024;
 /// Eventos descartados (fila cheia ou trava indisponível), desde o início.
 static DESCARTADOS: AtomicU64 = AtomicU64::new(0);
 
-/// Total de eventos descartados (métrica do #64).
+/// Total de eventos descartados (métrica do #64); só testes leem (#131).
+#[cfg(test)]
 pub fn descartados() -> u64 {
     DESCARTADOS.load(Ordering::Relaxed)
 }
 
 /// Zera a métrica (diagnóstico/testes).
+#[cfg(test)]
 pub fn zerar_descartados() {
     DESCARTADOS.store(0, Ordering::Relaxed);
 }
@@ -134,97 +136,120 @@ pub fn ctrl_shift(key: Code) -> Accelerator {
     Accelerator::new(Modifiers::CONTROL | Modifiers::SHIFT, key)
 }
 
-pub fn sem_tecla() -> Option<Accelerator> {
-    None
-}
-
 pub fn build_menu() -> Menu {
     let menu = Menu::new();
 
+    // #137: montar o menu registrava cada falha em silêncio (`let _ =`).
+    // Agora toda falha de `append` vira diagnóstico no log.
+    macro_rules! append {
+        ($menu:expr, $item:expr) => {
+            if let Err(erro) = $menu.append(&$item) {
+                eprintln!("Bíblia Sagrada: falha ao montar o menu nativo: {erro}");
+            }
+        };
+    }
+
     // ---- Arquivo ----
     let arquivo = Submenu::new("Arquivo", true);
-    let _ = arquivo.append(&MenuItem::with_id(
-        "nova_anotacao",
-        "Nova anotação",
-        true,
-        Some(ctrl(Code::KeyN)),
-    ));
-    let _ = arquivo.append(&PredefinedMenuItem::separator());
-    let _ = arquivo.append(&MenuItem::with_id(
-        "imprimir",
-        "Imprimir capítulo",
-        true,
-        Some(ctrl(Code::KeyP)),
-    ));
-    let _ = arquivo.append(&MenuItem::with_id(
-        "compartilhar",
-        "Compartilhar versículo",
-        true,
-        None,
-    ));
-    let _ = arquivo.append(&PredefinedMenuItem::separator());
-    let _ = arquivo.append(&MenuItem::with_id("exportar", "Exportar…", true, None));
-    let _ = arquivo.append(&MenuItem::with_id("importar", "Importar…", true, None));
-    let _ = arquivo.append(&PredefinedMenuItem::separator());
-    let _ = arquivo.append(&MenuItem::with_id(
-        "sair",
-        "Sair",
-        true,
-        Some(ctrl(Code::KeyQ)),
-    ));
-    let _ = menu.append(&arquivo);
+    append!(
+        arquivo,
+        MenuItem::with_id(
+            "nova_anotacao",
+            "Nova anotação",
+            true,
+            Some(ctrl(Code::KeyN)),
+        )
+    );
+    append!(arquivo, PredefinedMenuItem::separator());
+    append!(
+        arquivo,
+        MenuItem::with_id(
+            "imprimir",
+            "Imprimir capítulo",
+            true,
+            Some(ctrl(Code::KeyP)),
+        )
+    );
+    append!(
+        arquivo,
+        MenuItem::with_id("compartilhar", "Compartilhar versículo", true, None,)
+    );
+    append!(arquivo, PredefinedMenuItem::separator());
+    append!(
+        arquivo,
+        MenuItem::with_id("exportar", "Exportar…", true, None)
+    );
+    append!(
+        arquivo,
+        MenuItem::with_id("importar", "Importar…", true, None)
+    );
+    append!(arquivo, PredefinedMenuItem::separator());
+    append!(
+        arquivo,
+        MenuItem::with_id("sair", "Sair", true, Some(ctrl(Code::KeyQ)),)
+    );
+    append!(menu, arquivo);
 
     // ---- Editar ----
     let editar = Submenu::new("Editar", true);
-    let _ = editar.append(&MenuItem::with_id(
-        "copiar",
-        "Copiar versículo",
-        true,
-        Some(ctrl(Code::KeyC)),
-    ));
-    let _ = menu.append(&editar);
+    append!(
+        editar,
+        MenuItem::with_id("copiar", "Copiar versículo", true, Some(ctrl(Code::KeyC)),)
+    );
+    append!(menu, editar);
 
     // ---- Visualizar ----
     let visualizar = Submenu::new("Visualizar", true);
-    let _ = visualizar.append(&MenuItem::with_id(
-        "tema",
-        "Alternar tema",
-        true,
-        Some(ctrl_shift(Code::KeyT)),
-    ));
-    let _ = visualizar.append(&MenuItem::with_id(
-        "fonte_mais",
-        "Aumentar fonte",
-        true,
-        Some(ctrl(Code::Equal)),
-    ));
-    let _ = visualizar.append(&MenuItem::with_id(
-        "fonte_menos",
-        "Diminuir fonte",
-        true,
-        Some(ctrl(Code::Minus)),
-    ));
-    let _ = visualizar.append(&MenuItem::with_id(
-        "fonte_padrao",
-        "Fonte padrão",
-        true,
-        Some(ctrl(Code::Digit0)),
-    ));
-    let _ = visualizar.append(&PredefinedMenuItem::separator());
-    let _ = visualizar.append(&MenuItem::with_id(
-        "tela_cheia",
-        "Tela cheia",
-        true,
-        Some(Accelerator::new(Modifiers::empty(), Code::F11)),
-    ));
-    let _ = visualizar.append(&MenuItem::with_id("modo_foco", "Modo foco", true, None));
-    let _ = visualizar.append(&MenuItem::with_id(
-        "sidebar",
-        "Recolher/mostrar barra lateral",
-        true,
-        None,
-    ));
-    let _ = menu.append(&visualizar);
+    append!(
+        visualizar,
+        MenuItem::with_id("tema", "Alternar tema", true, Some(ctrl_shift(Code::KeyT)),)
+    );
+    append!(
+        visualizar,
+        MenuItem::with_id(
+            "fonte_mais",
+            "Aumentar fonte",
+            true,
+            Some(ctrl(Code::Equal)),
+        )
+    );
+    append!(
+        visualizar,
+        MenuItem::with_id(
+            "fonte_menos",
+            "Diminuir fonte",
+            true,
+            Some(ctrl(Code::Minus)),
+        )
+    );
+    append!(
+        visualizar,
+        MenuItem::with_id(
+            "fonte_padrao",
+            "Fonte padrão",
+            true,
+            Some(ctrl(Code::Digit0)),
+        )
+    );
+    append!(visualizar, PredefinedMenuItem::separator());
+    append!(
+        visualizar,
+        MenuItem::with_id(
+            "tela_cheia",
+            "Tela cheia",
+            true,
+            Some(Accelerator::new(Modifiers::empty(), Code::F11)),
+        )
+    );
+    append!(
+        visualizar,
+        MenuItem::with_id("modo_foco", "Modo foco", true, None)
+    );
+    append!(
+        visualizar,
+        MenuItem::with_id("sidebar", "Recolher/mostrar barra lateral", true, None,)
+    );
+    append!(menu, visualizar);
 
     // ---- Navegação ----
     let navegacao = Submenu::new("Navegação", true);
@@ -238,47 +263,52 @@ pub fn build_menu() -> Menu {
         ("configuracoes", "Configurações"),
     ];
     for (id, rotulo) in paginas {
-        let _ = navegacao.append(&MenuItem::with_id(id, rotulo, true, None));
+        append!(navegacao, MenuItem::with_id(id, rotulo, true, None));
     }
-    let _ = navegacao.append(&PredefinedMenuItem::separator());
-    let _ = navegacao.append(&MenuItem::with_id(
-        "referencia",
-        "Ir para referência…",
-        true,
-        Some(ctrl(Code::KeyG)),
-    ));
-    let _ = navegacao.append(&MenuItem::with_id(
-        "versiculo_dia",
-        "Versículo do dia",
-        true,
-        None,
-    ));
+    append!(navegacao, PredefinedMenuItem::separator());
+    append!(
+        navegacao,
+        MenuItem::with_id(
+            "referencia",
+            "Ir para referência…",
+            true,
+            Some(ctrl(Code::KeyG)),
+        )
+    );
+    append!(
+        navegacao,
+        MenuItem::with_id("versiculo_dia", "Versículo do dia", true, None,)
+    );
     // Navegação geral
-    let _ = navegacao.append(&PredefinedMenuItem::separator());
-    let _ = navegacao.append(&MenuItem::with_id(
-        "nav_busca",
-        "Buscar…",
-        true,
-        Some(ctrl(Code::KeyF)),
-    ));
-    let _ = navegacao.append(&MenuItem::with_id(
-        "nav_anotacao",
-        "Nova anotação (nav)",
-        true,
-        Some(ctrl_shift(Code::KeyA)),
-    ));
-    let _ = menu.append(&navegacao);
+    append!(navegacao, PredefinedMenuItem::separator());
+    append!(
+        navegacao,
+        MenuItem::with_id("nav_busca", "Buscar…", true, Some(ctrl(Code::KeyF)),)
+    );
+    append!(
+        navegacao,
+        MenuItem::with_id(
+            "nav_anotacao",
+            "Nova anotação (nav)",
+            true,
+            Some(ctrl_shift(Code::KeyA)),
+        )
+    );
+    append!(menu, navegacao);
 
     // ---- Ajuda ----
     let ajuda = Submenu::new("Ajuda", true);
-    let _ = ajuda.append(&MenuItem::with_id("atalhos", "Atalhos", true, None));
-    let _ = ajuda.append(&MenuItem::with_id("sobre", "Sobre", true, None));
-    let _ = menu.append(&ajuda);
+    append!(ajuda, MenuItem::with_id("atalhos", "Atalhos", true, None));
+    append!(ajuda, MenuItem::with_id("sobre", "Sobre", true, None));
+    append!(menu, ajuda);
 
     menu
 }
 
 pub struct NativeMenu {
+    // Lido só nos targets windows/macOS (init_for_hwnd/init_for_nsapp);
+    // no Linux o fallback egui nunca toca o menu nativo (#131).
+    #[allow(dead_code)]
     pub menu: Menu,
     pub active: bool,
 }

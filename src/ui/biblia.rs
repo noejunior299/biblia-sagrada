@@ -171,7 +171,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         acao = Some(BibliaAcao::CentralizarVersiculo);
                     }
                 });
-                for trecho in app.marcadores_trecho.clone() {
+                // #128: também sem clone por frame — iteração por referência.
+                for trecho in app.marcadores_trecho.iter() {
                     ui.horizontal(|ui| {
                         let rotulo = format!(
                             "{} {}:{}–{}",
@@ -200,9 +201,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.add_space(18.0);
 
                 // Leitura sem mutar `app` dentro do laço; ações adiadas.
-                for v in app.versiculos.clone() {
-                    let favorito = app.favoritos_ids.contains(&v.id);
-                    let selecionado = versiculo_sel == Some(v.numero);
+                // #128: sem clone da lista por frame — índice e campos copiados;
+                // o borrow do texto dura só a criação do rótulo (ver abaixo).
+                for idx in 0..n_versiculos {
+                    let vid = app.versiculos[idx].id;
+                    let numero = app.versiculos[idx].numero;
+                    let favorito = app.favoritos_ids.contains(&vid);
+                    let selecionado = versiculo_sel == Some(numero);
                     ui.horizontal(|ui| {
                         let (marca, _) =
                             ui.allocate_exact_size(egui::vec2(2.0, 20.0), egui::Sense::hover());
@@ -213,7 +218,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             ui.add_sized(
                                 [32.0, 20.0],
                                 egui::Label::new(
-                                    egui::RichText::new(v.numero.to_string())
+                                    egui::RichText::new(numero.to_string())
                                         .font(egui::FontId::new(
                                             12.0,
                                             egui::FontFamily::Name(theme::ESCRITURA.into()),
@@ -229,13 +234,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             // #61 WCAG 2.1.1/4.1.2: versículo **focável**,
                             // operável por teclado, com rótulo acessível e
                             // `widget_info`. Enter/Espaço seleciona.
-                            let numero = v.numero;
                             // #81: fundo suave com a cor do marcador do
                             // favorito, se houver; sem marcador nada muda.
                             let marcador_favorito = app
                                 .favoritos
                                 .iter()
-                                .find(|f| f.versiculo_id == v.id)
+                                .find(|f| f.versiculo_id == vid)
                                 .and_then(|f| f.cor.as_deref())
                                 .and_then(theme::cor_marcador);
                             // #108: trecho (intervalo) tem precedência.
@@ -246,37 +250,50 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 .and_then(|t| t.cor.as_deref())
                                 .and_then(theme::cor_marcador);
                             let marcador = marcador_trecho.or(marcador_favorito);
-                            let mut texto_versiculo = egui::RichText::new(&v.texto)
-                                .font(egui::FontId::new(
-                                    tamanho,
-                                    egui::FontFamily::Name(theme::ESCRITURA.into()),
-                                ))
-                                .color(p.ink);
-                            if let Some(cor) = marcador {
-                                texto_versiculo = texto_versiculo.background_color(
-                                    egui::Color32::from_rgba_unmultiplied(
-                                        cor.r(),
-                                        cor.g(),
-                                        cor.b(),
-                                        40,
-                                    ),
-                                );
-                            }
-                            let resp = ui.selectable_label(selecionado, texto_versiculo);
-                            // #114: brilho dourado suave sob o mouse.
+                            // #128: o borrow do texto vive só neste bloco (cria o
+                            // rótulo e a referência acessível); depois dele as
+                            // mutações de `app` (seleção, referências) são livres.
+                            let (resp, referencia) = {
+                                let texto = &app.versiculos[idx].texto;
+                                let mut texto_versiculo = egui::RichText::new(texto)
+                                    .font(egui::FontId::new(
+                                        tamanho,
+                                        egui::FontFamily::Name(theme::ESCRITURA.into()),
+                                    ))
+                                    .color(p.ink);
+                                if let Some(cor) = marcador {
+                                    texto_versiculo = texto_versiculo.background_color(
+                                        egui::Color32::from_rgba_unmultiplied(
+                                            cor.r(),
+                                            cor.g(),
+                                            cor.b(),
+                                            40,
+                                        ),
+                                    );
+                                }
+                                let resp = ui.selectable_label(selecionado, texto_versiculo);
+                                let referencia = format!("Versículo {numero}: {texto}");
+                                (resp, referencia)
+                            };
+                            // #114/#126: brilho dourado sob o mouse como **contorno**
+                            // (não preenchimento) — não tinge o texto nem invade
+                            // o versículo vizinho.
                             if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    resp.rect.expand(6.0),
-                                    8.0,
-                                    egui::Color32::from_rgba_unmultiplied(
-                                        p.gold.r(),
-                                        p.gold.g(),
-                                        p.gold.b(),
-                                        26,
+                                ui.painter().rect_stroke(
+                                    resp.rect.expand(4.0),
+                                    egui::CornerRadius::same(8),
+                                    egui::Stroke::new(
+                                        1.5_f32,
+                                        egui::Color32::from_rgba_unmultiplied(
+                                            p.gold.r(),
+                                            p.gold.g(),
+                                            p.gold.b(),
+                                            160,
+                                        ),
                                     ),
+                                    egui::StrokeKind::Inside,
                                 );
                             }
-                            let referencia = format!("Versículo {numero}: {}", v.texto);
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
                             // Rola até o versículo só quando a navegação pediu
                             // (ex.: referência / versículo do dia); depois o
@@ -286,7 +303,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             }
                             // #114: duplo clique abre a anotação do versículo.
                             if resp.double_clicked() {
-                                acao = Some(BibliaAcao::Anotar(v.id));
+                                acao = Some(BibliaAcao::Anotar(vid));
                             } else if resp.clicked()
                                 || resp.has_focus()
                                     && resp.ctx.input(|i| {
@@ -318,7 +335,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                         )
                                     };
                                     if theme::botao_acao(ui, rotulo, dica, cor, &p).clicked() {
-                                        acao = Some(BibliaAcao::ToggleFavorito(v.id));
+                                        acao = Some(BibliaAcao::ToggleFavorito(vid));
                                     }
                                     if theme::botao_acao(
                                         ui,
@@ -329,7 +346,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     )
                                     .clicked()
                                     {
-                                        acao = Some(BibliaAcao::Copiar(v.id));
+                                        acao = Some(BibliaAcao::Copiar(vid));
                                     }
                                     if theme::botao_acao(
                                         ui,
@@ -340,11 +357,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     )
                                     .clicked()
                                     {
-                                        acao = Some(BibliaAcao::Anotar(v.id));
+                                        acao = Some(BibliaAcao::Anotar(vid));
                                     }
                                     // Referências cruzadas (#57): painel por versículo.
                                     let refs_aberta =
-                                        app.referencias_cruzadas_versiculo == Some(v.id);
+                                        app.referencias_cruzadas_versiculo == Some(vid);
                                     let (rotulo_refs, dica_refs, cor_refs) = if refs_aberta {
                                         (
                                             "Referências ✓",
@@ -361,13 +378,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     if theme::botao_acao(ui, rotulo_refs, dica_refs, cor_refs, &p)
                                         .clicked()
                                     {
-                                        app.toggle_referencias_cruzadas(v.id);
+                                        app.toggle_referencias_cruzadas(vid);
                                     }
                                 });
                             }
-                            if app.referencias_cruzadas_versiculo == Some(v.id) {
+                            if app.referencias_cruzadas_versiculo == Some(vid) {
                                 ui.add_space(8.0);
-                                crate::ui::referencias::painel(ui, app, v.id, &p);
+                                crate::ui::referencias::painel(ui, app, vid, &p);
                             }
                         });
                     });

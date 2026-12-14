@@ -27,28 +27,30 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     // Falha de leitura vira aviso não-bloqueante; nunca lista vazia como se
     // não houvesse dados.
     let mut erro_leitura: Option<String> = None;
-    let historico = match app.db.historico() {
+    // #127: leituras cacheadas no estado (sem SQL por frame).
+    let historico = match app.dados_em_cache("historico_capitulos", |db| db.historico()) {
         Ok(v) => v,
         Err(erro) => {
             erro_leitura = Some(format!("Histórico indisponível: {erro}"));
             Vec::new()
         }
     };
-    let versiculos_visitados = match app.db.historico_versiculos() {
-        Ok(v) => v,
-        Err(erro) => {
-            erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
-            Vec::new()
-        }
-    };
-    let favoritos = match app.db.favoritos() {
+    let versiculos_visitados =
+        match app.dados_em_cache("historico_versiculos", |db| db.historico_versiculos()) {
+            Ok(v) => v,
+            Err(erro) => {
+                erro_leitura = Some(format!("Versículos visitados indisponíveis: {erro}"));
+                Vec::new()
+            }
+        };
+    let favoritos = match app.dados_em_cache("favoritos", |db| db.favoritos()) {
         Ok(v) => v,
         Err(erro) => {
             erro_leitura = Some(format!("Favoritos indisponíveis: {erro}"));
             Vec::new()
         }
     };
-    let anotacoes = match app.db.anotacoes() {
+    let anotacoes = match app.dados_em_cache("anotacoes", |db| db.anotacoes()) {
         Ok(v) => v,
         Err(erro) => {
             erro_leitura = Some(format!("Anotações indisponíveis: {erro}"));
@@ -330,13 +332,16 @@ fn escritura(app: &BibliaApp, extra: f32) -> egui::FontId {
 /// #53: erros de dados NÃO são `.ok()` mascarados; propagamos
 /// `Err(BibliaError)`. `Ok(None)` = nenhum versículo disponível.
 fn versiculo_para_anotacao(
-    app: &BibliaApp,
+    app: &mut BibliaApp,
 ) -> Result<Option<i64>, crate::data::models::BibliaError> {
     if let Some(id) = app.versiculo_atual_id() {
         return Ok(Some(id));
     }
-    // `historico_versiculos` propaga erro (não `.ok()`).
-    if let Some(h) = app.db.historico_versiculos()?.first() {
+    // `historico_versiculos` (cacheado, #127) propaga erro (não `.ok()`).
+    if let Some(h) = app
+        .dados_em_cache("historico_versiculos", |db| db.historico_versiculos())?
+        .first()
+    {
         return Ok(Some(h.versiculo_id));
     }
     if let Some(f) = app.favoritos.first() {
@@ -355,7 +360,7 @@ fn versiculo_para_anotacao(
 fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
     // #53: `versiculo_dia` não é engolido. `Ok(None)` = sem versículo;
     // `Err` = falha de dados, mostrada como aviso não-bloqueante.
-    let (versiculo, nome_livro) = match app.db.versiculo_dia() {
+    let (versiculo, nome_livro) = match app.versiculo_do_dia() {
         Ok(Some(v)) => v,
         Ok(None) => return,
         Err(erro) => {

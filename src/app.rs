@@ -186,20 +186,6 @@ impl Pagina {
             _ => None,
         }
     }
-
-    pub fn titulo(&self) -> &'static str {
-        match self {
-            Self::Inicio => "Início",
-            Self::Biblia => "Bíblia",
-            Self::Busca => "Buscar",
-            Self::Favoritos => "Favoritos",
-            Self::Anotacoes => "Anotações",
-            Self::Configuracoes => "Configurações",
-            Self::Historico => "Histórico",
-            Self::VersiculoDia => "Versículo do dia",
-            Self::Planos => "Planos",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +285,13 @@ fn sessao_restaurada(cc: &eframe::CreationContext<'_>) -> Option<SessaoSalva> {
         .or_else(|| ler_sessao(&ArquivoStorage::carregar(caminho_sessao())))
 }
 
+/// Cache do versículo do dia (#127): `(versão dos dados, dia ISO, valor)`.
+type CacheVersiculoDia = Option<(
+    u64,
+    String,
+    Option<(crate::data::models::Versiculo, String)>,
+)>;
+
 pub struct BibliaApp {
     pub db: SqliteBibliaService,
     pub pagina: Pagina,
@@ -393,6 +386,17 @@ pub struct BibliaApp {
     /// #63: id da `ScrollArea` usada no frame anterior, para remover seu estado
     /// de `egui::Memory` quando a rolagem troca (ex.: capítulo da Bíblia).
     ultimo_id_scroll: Option<egui::Id>,
+    /// Cache de leituras das telas (#127): versão dos dados + valores por tela.
+    cache_versao: u64,
+    cache_telas: std::collections::HashMap<&'static str, (u64, Box<dyn std::any::Any + Send>)>,
+    /// Versículo do dia cacheado `(versão, dia ISO, valor)` (#127).
+    cache_versiculo_dia: CacheVersiculoDia,
+    /// Arquivo aguardando confirmação de importação (#121).
+    pub importacao_pendente: Option<PathBuf>,
+    /// Diálogo "fechar com rascunho não salvo" aberto (#141).
+    pub confirmar_fecho: bool,
+    /// Usuário já confirmou o descarte do rascunho ao fechar (#141).
+    pub fecho_confirmado: bool,
     ctx: egui::Context,
 }
 
@@ -446,6 +450,19 @@ impl BibliaApp {
                 Vec::new()
             }
         };
+        // #138: config importada/corrompida com os dois atalhos iguais
+        // deixaria o segundo inalcançável; normaliza para o padrão.
+        let atalho_proximo =
+            egui::Key::from_name(&cfg.atalho_proximo_capitulo).unwrap_or(egui::Key::ArrowRight);
+        let mut atalho_anterior =
+            egui::Key::from_name(&cfg.atalho_capitulo_anterior).unwrap_or(egui::Key::ArrowLeft);
+        if atalho_anterior == atalho_proximo {
+            atalho_anterior = if atalho_proximo == egui::Key::ArrowLeft {
+                egui::Key::ArrowRight
+            } else {
+                egui::Key::ArrowLeft
+            };
+        }
         let tema_sistema_efetivo = detectar_tema_sistema();
         let status =
             if erro_inicial.is_none() && erro_inicial_dados.is_none() && !importacao_pendente {
@@ -475,10 +492,8 @@ impl BibliaApp {
             busca_testamento: None,
             busca_modo: crate::data::models::ModoBusca::default(),
             busca_distancia: 5,
-            atalho_proximo_capitulo: egui::Key::from_name(&cfg.atalho_proximo_capitulo)
-                .unwrap_or(egui::Key::ArrowRight),
-            atalho_capitulo_anterior: egui::Key::from_name(&cfg.atalho_capitulo_anterior)
-                .unwrap_or(egui::Key::ArrowLeft),
+            atalho_proximo_capitulo: atalho_proximo,
+            atalho_capitulo_anterior: atalho_anterior,
             busca_executada: false,
             busca_pendente: None,
             busca_pagina: 1,
@@ -521,6 +536,12 @@ impl BibliaApp {
             ultima_verificacao_tema: Some(Instant::now()),
             temp_pdfs: Vec::new(),
             ultimo_id_scroll: None,
+            cache_versao: 0,
+            cache_telas: std::collections::HashMap::new(),
+            cache_versiculo_dia: None,
+            importacao_pendente: None,
+            confirmar_fecho: false,
+            fecho_confirmado: false,
             ctx: cc.egui_ctx.clone(),
         };
 
@@ -1051,6 +1072,15 @@ impl BibliaApp {
                 self.versiculo_sel = None;
             }
         }
+        // #125: o intervalo do marcador por trecho é do capítulo anterior;
+        // clampar ao tamanho deste capítulo para "Salvar trecho" não falhar
+        // com versículo além do fim.
+        let maximo = self.versiculos.len().max(1) as i32;
+        self.ui.trecho_inicio = self.ui.trecho_inicio.clamp(1, maximo);
+        self.ui.trecho_fim = self.ui.trecho_fim.clamp(1, maximo);
+        if self.ui.trecho_fim < self.ui.trecho_inicio {
+            self.ui.trecho_fim = self.ui.trecho_inicio;
+        }
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
         self.capitulo_lido = self.db.capitulo_lido(livro.id, self.capitulo)?;
         self.marcadores_trecho = self
@@ -1061,6 +1091,8 @@ impl BibliaApp {
         self.referencias_cruzadas.clear();
         // `registrar_historico` não é `let _ = Result` (#53): propagamos.
         self.db.registrar_historico(livro.id, self.capitulo)?;
+        // #127: o histórico mudou; as telas leem do cache na próxima vez.
+        self.invalidar_cache_dados();
         Ok(())
     }
 
@@ -1088,8 +1120,10 @@ impl BibliaApp {
     /// falha de persistência sem bloquear, sem mascarar. Ação sugerida:
     /// tentar novamente ou verificar permissões do banco.
     fn salvar_configuracao(&mut self, chave: &str, valor: &str) {
-        if let Err(erro) = self.db.set_configuracao(chave, valor) {
-            self.avisar_falha_dados(&format!("salvar a preferência `{chave}`"), &erro);
+        match self.db.set_configuracao(chave, valor) {
+            // #127: preferência salva muda o que as telas cacheadas leem.
+            Ok(()) => self.invalidar_cache_dados(),
+            Err(erro) => self.avisar_falha_dados(&format!("salvar a preferência `{chave}`"), &erro),
         }
     }
 
@@ -1181,22 +1215,6 @@ impl BibliaApp {
         self.status = Some((msg, Instant::now()));
     }
 
-    /// Página anterior da busca (#60); mínimo 1.
-    pub fn busca_pagina_anterior(&mut self) {
-        if self.busca_pagina > 1 {
-            self.busca_pagina -= 1;
-            self.executar_busca();
-        }
-    }
-
-    /// Próxima página da busca (#60); não passa de `busca_total_paginas`.
-    pub fn busca_pagina_proxima(&mut self) {
-        if self.busca_pagina < self.busca_total_paginas {
-            self.busca_pagina += 1;
-            self.executar_busca();
-        }
-    }
-
     /// Vai para página N (1-based) da busca (#60).
     pub fn set_busca_pagina(&mut self, pagina: u32) {
         self.busca_pagina = pagina.max(1).min(self.busca_total_paginas.max(1));
@@ -1213,26 +1231,6 @@ impl BibliaApp {
         self.executar_busca();
     }
 
-    /// Define escopo da busca incluindo `anotacoes`/`favoritos` (#60).
-    pub fn set_busca_escopo(&mut self, escopo: crate::data::models::EscopoBusca) {
-        self.busca_escopo = escopo;
-        self.busca_pagina = 1;
-        // #96: persiste para a próxima sessão.
-        self.salvar_configuracao("busca_escopo", self.busca_escopo.as_str());
-        self.executar_busca();
-    }
-
-    /// Anuncia uma mensagem para leitores de tela sem alterar o `status`
-    /// visível (WCAG 4.1.3). `announce`/live region (#61).
-    pub fn announce(&mut self, msg: impl AsRef<str>) {
-        crate::a11y::announce(&self.ctx, msg.as_ref());
-    }
-
-    /// Anuncia erro como **assertive** sem alterar o `status` visível.
-    pub fn announce_erro(&mut self, msg: impl AsRef<str>) {
-        crate::a11y::announce_com_nivel(&self.ctx, msg.as_ref(), egui::accesskit::Live::Assertive);
-    }
-
     /// Recarrega `favoritos`/`anotacoes` (#53).
     ///
     /// Erros não são mascarados com `unwrap_or_default()`. Em falha, o cache
@@ -1247,6 +1245,8 @@ impl BibliaApp {
         self.anotacoes = anotacoes;
         self.ui.tags_disponiveis = tags;
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        // #127: coleções novas => leituras cacheadas das telas ficam velhas.
+        self.invalidar_cache_dados();
         Ok(())
     }
 
@@ -1254,6 +1254,149 @@ impl BibliaApp {
     pub fn recarregar_colecoes_avisando(&mut self) {
         if let Err(erro) = self.recarregar_colecoes() {
             self.avisar_falha_dados("carregar favoritos e anotações", &erro);
+        }
+    }
+
+    // ---- Cache de telas (#127) ----
+
+    /// Invalida o cache de leituras das telas (#127).
+    ///
+    /// Chamado em toda mutação relevante (coleções recarregadas, capítulo
+    /// aberto/registrado no histórico, preferências salvas, importação).
+    pub fn invalidar_cache_dados(&mut self) {
+        self.cache_versao = self.cache_versao.wrapping_add(1);
+    }
+
+    /// Lê do cache de tela ou consulta o banco uma vez (#127).
+    ///
+    /// Sem isso, Início/Configurações/Histórico/Versículo do dia/Sobre
+    /// executavam várias consultas SQLite a cada frame (inclusive no
+    /// movimento do mouse). O valor cached é clonado para a tela.
+    pub fn dados_em_cache<T, F>(
+        &mut self,
+        chave: &'static str,
+        carregar: F,
+    ) -> Result<T, BibliaError>
+    where
+        T: Clone + Send + 'static,
+        F: FnOnce(&SqliteBibliaService) -> Result<T, BibliaError>,
+    {
+        if let Some((versao, dados)) = self.cache_telas.get(chave) {
+            if *versao == self.cache_versao {
+                if let Some(valor) = dados.downcast_ref::<T>() {
+                    return Ok(valor.clone());
+                }
+            }
+        }
+        let valor = carregar(&self.db)?;
+        self.cache_telas
+            .insert(chave, (self.cache_versao, Box::new(valor.clone())));
+        Ok(valor)
+    }
+
+    /// Versículo do dia cacheado por dia + versão dos dados (#127).
+    pub fn versiculo_do_dia(
+        &mut self,
+    ) -> Result<Option<(crate::data::models::Versiculo, String)>, BibliaError> {
+        let hoje = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if let Some((versao, dia, valor)) = &self.cache_versiculo_dia {
+            if *versao == self.cache_versao && *dia == hoje {
+                return Ok(valor.clone());
+            }
+        }
+        let valor = self.db.versiculo_dia()?;
+        self.cache_versiculo_dia = Some((self.cache_versao, hoje, valor.clone()));
+        Ok(valor)
+    }
+
+    // ---- Importação confirmada (#120/#121) ----
+
+    /// Reaplica as configurações persistidas ao estado (#120).
+    ///
+    /// Usado após importar: tema, escala, atalhos, redução de movimento e
+    /// escopo da busca passam a refletir o arquivo importado sem reiniciar.
+    pub fn recarregar_configuracoes(&mut self) {
+        let cfg = match self.db.configuracoes() {
+            Ok(cfg) => cfg,
+            Err(erro) => {
+                self.avisar_falha_dados("recarregar as configurações importadas", &erro);
+                return;
+            }
+        };
+        self.tema = cfg.tema;
+        self.tamanho_fonte = cfg.tamanho_fonte;
+        self.familia_fonte = cfg.familia_fonte;
+        self.mostrar_numeros = cfg.mostrar_numeros;
+        self.busca_limite = cfg.busca_limite;
+        self.busca_escopo = crate::data::models::EscopoBusca::from_str(&cfg.busca_escopo);
+        self.reduce_motion = cfg.reduce_motion || detectar_reduce_motion_sistema();
+        self.escala_global = cfg.escala_global.clamp(0.5, 3.0);
+        let proximo =
+            egui::Key::from_name(&cfg.atalho_proximo_capitulo).unwrap_or(egui::Key::ArrowRight);
+        let mut anterior =
+            egui::Key::from_name(&cfg.atalho_capitulo_anterior).unwrap_or(egui::Key::ArrowLeft);
+        // #138: nunca os dois atalhos na mesma tecla (o segundo ficaria morto).
+        if anterior == proximo {
+            anterior = if proximo == egui::Key::ArrowLeft {
+                egui::Key::ArrowRight
+            } else {
+                egui::Key::ArrowLeft
+            };
+        }
+        self.atalho_proximo_capitulo = proximo;
+        self.atalho_capitulo_anterior = anterior;
+        self.ctx.set_zoom_factor(self.escala_global);
+        theme::apply(
+            &self.ctx,
+            self.tema_efetivo(),
+            self.tamanho_fonte,
+            self.familia_fonte,
+            self.reduce_motion,
+        );
+    }
+
+    /// Importação confirmada (#121): backup prévio + importar + recarregar.
+    ///
+    /// O backup automático é criado **antes** de substituir os dados; se ele
+    /// falhar, a importação é abortada com os dados atuais intactos.
+    pub fn executar_importacao(&mut self, caminho: &std::path::Path) {
+        match self.db.fazer_backup_automatico() {
+            Ok(Some(backup)) => {
+                self.set_status(format!("Backup prévio criado em {}", backup.display()));
+            }
+            // Sem `biblia.db` em arquivo (banco temporário) não há o que salvar.
+            Ok(None) => {}
+            Err(erro) => {
+                self.set_erro(format!(
+                    "Não foi possível criar o backup prévio; nada foi importado. ({erro})"
+                ));
+                return;
+            }
+        }
+        match self.db.importar(caminho) {
+            Ok(()) => {
+                self.recarregar_colecoes_avisando();
+                self.recarregar_configuracoes();
+                self.invalidar_cache_dados();
+                self.set_status(format!("Importado de {}", caminho.display()));
+            }
+            Err(erro) => {
+                self.set_status(format!(
+                    "Não foi possível importar {}. Verifique se o arquivo existe e é válido. ({erro})",
+                    caminho.display()
+                ));
+            }
+        }
+    }
+
+    /// Há rascunho do editor de anotação não salvo? (#141)
+    pub fn rascunho_editor_sujo(&self) -> bool {
+        match &self.editor {
+            Some(editor) => {
+                editor.titulo != self.ui.editor_original.0
+                    || editor.conteudo != self.ui.editor_original.1
+            }
+            None => false,
         }
     }
 
@@ -1731,6 +1874,7 @@ impl BibliaApp {
         };
         match self.db.marcar_capitulo_lido(livro.id, self.capitulo, lido) {
             Ok(sincronizados) => {
+                self.invalidar_cache_dados();
                 self.capitulo_lido = lido;
                 let referencia = format!("{} {}", livro.nome, self.capitulo);
                 if sincronizados > 0 {
@@ -2397,20 +2541,15 @@ impl BibliaApp {
                     )),
                 },
                 Err(erro) => self.set_status(format!("Não foi possível exportar. ({erro})")),
-            }
+            },
+            // #121: importar substitui tudo — pede confirmação (com backup
+            // prévio) em vez de executar no clique.
             "importar" => match caminho_exportacao() {
-                Ok(caminho) => match self.db.importar(&caminho) {
-                    Ok(()) => {
-                        self.recarregar_colecoes_avisando();
-                        self.set_status(format!("Importado de {}", caminho.display()));
-                    }
-                    Err(erro) => self.set_status(format!(
-                        "Não foi possível importar {}. Verifique se o arquivo existe e é válido. ({erro})",
-                        caminho.display()
-                    )),
-                },
+                Ok(caminho) => {
+                    self.importacao_pendente = Some(caminho);
+                }
                 Err(erro) => self.set_status(format!("Não foi possível importar. ({erro})")),
-            }
+            },
             "sair" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "copiar" => {
                 if let Some(id) = self.versiculo_atual_id() {
@@ -2473,20 +2612,14 @@ impl BibliaApp {
                         ui.close_menu();
                     }
                     if ui.button("Importar…").clicked() {
+                        // #121: confirmação + backup prévio antes de substituir.
                         match caminho_exportacao() {
-                            Ok(caminho) => match self.db.importar(&caminho) {
-                                Ok(()) => {
-                                    self.recarregar_colecoes_avisando();
-                                    self.set_status(format!("Importado de {}", caminho.display()));
-                                }
-                                Err(erro) => self.set_status(format!(
-                                    "Não foi possível importar {}. Verifique se o arquivo existe e é válido. ({erro})",
-                                    caminho.display()
-                                )),
-                            },
-                            Err(erro) => {
-                                self.set_status(format!("Não foi possível importar. ({erro})"))
+                            Ok(caminho) => {
+                                self.importacao_pendente = Some(caminho);
                             }
+                            Err(erro) => self.set_status(format!(
+                                "Não foi possível importar. ({erro})"
+                            )),
                         }
                         ui.close_menu();
                     }
@@ -2788,7 +2921,8 @@ impl BibliaApp {
     /// claro, página Início e nenhuma variável de ambiente de demonstração.
     #[cfg(test)]
     pub fn novo_para_teste(ctx: &egui::Context) -> Self {
-        let db = SqliteBibliaService::open_in_memory()
+        // #129: template semeado uma vez; não reimporta a Bíblia por teste.
+        let db = SqliteBibliaService::open_in_memory_from_template()
             .expect("o banco em memória deve estar disponível nos testes");
         let cfg = Configuracoes::default();
         theme::install_fonts(ctx);
@@ -2864,6 +2998,12 @@ impl BibliaApp {
             ultima_verificacao_tema: None,
             temp_pdfs: Vec::new(),
             ultimo_id_scroll: None,
+            cache_versao: 0,
+            cache_telas: std::collections::HashMap::new(),
+            cache_versiculo_dia: None,
+            importacao_pendente: None,
+            confirmar_fecho: false,
+            fecho_confirmado: false,
             ctx: ctx.clone(),
         };
         app.livros = app
@@ -2913,6 +3053,15 @@ impl eframe::App for BibliaApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // #141: fechar a janela com rascunho não salvo pede confirmação de
+        // descarte em vez de perder o texto digitado.
+        if !self.fecho_confirmado
+            && self.rascunho_editor_sujo()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirmar_fecho = true;
+        }
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
         // importação para que nenhuma ação do usuário interrompa o processo.
@@ -3019,7 +3168,8 @@ impl eframe::App for BibliaApp {
     /// Shutdown (#55/#63): grava a sessão, desfaz registros globais, drena a
     /// fila `muda`, limpa `ScrollArea`s e remove PDFs temporários.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Sem a feature `persistence`, grava no `on_exit`.
+        // #123: com a feature `persistence` o eframe também chama `save` no
+        // RON de `persistence_path`; aqui mantemos o JSON próprio da sessão.
         let mut storage = ArquivoStorage::carregar(caminho_sessao());
         self.save(&mut storage);
         self.limpar_memoria_egui(&self.ctx.clone());
