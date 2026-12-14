@@ -73,7 +73,11 @@ jobs:
         with:
           tool: cargo-audit
       - name: cargo audit
-        run: cargo audit
+        # Exceções justificadas (#136): quick-xml 0.30 transitivo via
+        # wayland-scanner/zbus_xml (winit/muda do eframe 0.31); a correção
+        # (>=0.41) exige bump do eframe. Parsing de XML Wayland/D-Bus do
+        # sistema, não entrada do usuário. Revisar a cada bump do eframe.
+        run: cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 
   fmt:
     name: fmt
