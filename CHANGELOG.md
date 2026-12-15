@@ -6,6 +6,44 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.10]
+
+### Corrigido
+
+- Card PNG auto-ajusta a fonte para versículos muito longos (#118).
+- Planos com "repetir ao concluir" não reutilizam mais o progresso do ciclo
+  anterior (#119).
+- Export/import completo: capítulos lidos, pausa/repetição de planos e
+  configurações restantes (movimento reduzido, escala, busca, atalhos) (#120).
+- Importar dados pede confirmação e cria backup automático antes de
+  substituir os dados atuais (#121).
+- Flatpak: ícone e `StartupWMClass` do `.desktop` alinhados ao app-id (#122).
+- Tamanho/posição da janela persistem entre execuções (#123).
+- Intervalo do marcador por trecho é ajustado ao trocar de capítulo (#125).
+- Brilho de hover no leitor vira contorno e não tinge mais o texto (#126).
+- Agenda `.ics` segue o RFC 5545 (folding de linhas em 75 octetos) (#139).
+- Fechar a janela com rascunho não salvo pede confirmação de descarte (#141).
+
+### Adicionado
+
+- CI: validação de tag × versão do `Cargo.toml` (#124), cancelamento de runs
+  duplicadas do mesmo evento (#130) e auditoria de dependências com
+  `cargo-audit` (#136).
+- Aviso inline quando próximo/anterior usam a mesma tecla de atalho (#138).
+- `rust-toolchain.toml` para builds reproduzíveis (#135).
+
+### Alterado
+
+- Telas leem do cache de dados (sem consultas SQLite por frame) e o leitor
+  não clona mais a lista de versículos por frame (#127/#128).
+- Dependências atualizadas — incluindo rusqlite 0.44, que corrige CVE no
+  SQLite embarcado (#134/#136).
+- Documentação de release, histórico e empacotamento atualizada (#132/#133).
+- Limpeza de código morto; falhas de montagem do menu nativo agora são
+  registradas em vez de silenciadas (#131/#137).
+- Contraste WCAG também verificado no tema Vidro líquido, com composição de
+  alfa sobre o fundo (#140).
+
 ## [1.4.9]
 
 ### Adicionado
