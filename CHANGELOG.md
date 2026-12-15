@@ -6,6 +6,42 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.11]
+
+### Corrigido
+
+- Flatpak: acesso a Documentos/Imagens e portais de arquivo/abertura dentro
+  do sandbox (#145).
+- Leitor não varre mais favoritos linearmente por frame (índice `HashSet` +
+  mapa de cores pré-computado) e a Início não clona coleções por frame
+  (#148/#149).
+
+### Adicionado
+
+- Restaurar backup pela interface, com confirmação e backup prévio do estado
+  atual (#146).
+- Diálogos nativos para escolher onde exportar/importar (portal no Linux),
+  com nome padrão datado (#147).
+- Título da janela dinâmico com página e livro/capítulo atual (#151).
+- Importar arrastando o arquivo de exportação para a janela (#152).
+- Notificações agendadas de hora em hora (deduplicadas por dia) (#153).
+- **Ouvir capítulo**: leitura em voz alta com a ferramenta de fala do sistema
+  (espeak-ng/`say`/SAPI) (#154).
+- **Tempo de leitura** por dia (schema v6) com cartão semanal na Início (#155).
+- Card do versículo do dia também em story (1080×1920) e paisagem (1920×1080),
+  salvo em Imagens (#145/#156).
+- Atalhos de teclado documentados por completo no modal de ajuda (#157).
+
+### Alterado
+
+- Banco e backups com permissão restrita `0600` no Unix (#158).
+- Importação recusa arquivos maiores que 100 MB antes de ler (#159).
+- CI: Dependabot, `cargo deny` (licenças/bans) e job de screenshots por PR
+  (#160/#162); MSRV declarada (`rust-version = "1.89"`).
+- Flatpak atualizado para o runtime freedesktop 25.08 (#161).
+- Estrutura: `.ics` e sessão em módulos próprios; chaves de configuração
+  tipadas (#150).
+
 ## [1.4.10]
 
 ### Corrigido
