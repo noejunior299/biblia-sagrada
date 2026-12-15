@@ -67,7 +67,7 @@ unsafe_code = "deny"
 all = "warn"
 
 [dev-dependencies]
-egui_kittest = { version = "0.31", features = ["eframe"] }
+egui_kittest = { version = "0.38", features = ["eframe"] }
 
 [package.metadata.rpm]
 package = "biblia-sagrada"
