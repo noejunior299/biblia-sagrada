@@ -1,0 +1,35 @@
+# Configuração do cargo-deny (#160). Revisar a cada bump grande de dependências.
+[advisories]
+# chrono entrou como unmaintained (RUSTSEC-2026-0543): sem substituto direto
+# sem refactor (jiff/time); exceção explícita — o cargo-audit apenas avisa.
+# quick-xml 0.30 transitivo via wayland-scanner/zbus_xml (winit/muda do eframe
+# 0.31); a correção (>=0.41) exige bump do eframe. Parsing de XML Wayland/D-Bus
+# do sistema, não entrada do usuário. Mesmas exceções do job `audit` (#136).
+ignore = [
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml via eframe 0.31 (winit/muda); correção exige bump do eframe" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml via eframe 0.31 (winit/muda); correção exige bump do eframe" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migrar para jiff/time é refactor próprio" },
+]
+
+[licenses]
+# cargo-deny atual: licença fora da allowlist é rejeitada (sem chave default/unlicensed).
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "Unlicense",
+    # Fontes embutidas do egui (epaint_default_fonts): OFL é licença aberta de fontes.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"

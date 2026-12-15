@@ -15,7 +15,7 @@
 #     io.github.noejunior299.BibliaSagrada
 app-id: io.github.noejunior299.BibliaSagrada
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 command: biblia-sagrada
 finish-args:
@@ -24,6 +24,11 @@ finish-args:
   - --socket=wayland
   - --device=dri
   - --talk-name=org.freedesktop.Notifications
+  # #145: exportar/importar (Documentos), card PNG (Imagens) e diálogos/aberturas via portal.
+  - --filesystem=xdg-documents
+  - --filesystem=xdg-pictures
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --talk-name=org.freedesktop.portal.OpenURI
 modules:
   - name: biblia-sagrada
     buildsystem: simple

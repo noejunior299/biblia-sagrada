@@ -215,10 +215,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         .clicked()
     {
         // `set_configuracao` tratado, nunca `let _ = Result` (#53).
-        if let Err(erro) = app
-            .db
-            .set_configuracao("notificacao_versiculo_dia", &notificacao.to_string())
-        {
+        if let Err(erro) = app.db.set_configuracao(
+            crate::data::models::chaves_config::NOTIFICACAO_VERSICULO_DIA,
+            &notificacao.to_string(),
+        ) {
             app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
         }
     }
@@ -230,10 +230,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         )
         .clicked()
     {
-        if let Err(erro) = app
-            .db
-            .set_configuracao("notificacao_plano", &notificacao_plano.to_string())
-        {
+        if let Err(erro) = app.db.set_configuracao(
+            crate::data::models::chaves_config::NOTIFICACAO_PLANO,
+            &notificacao_plano.to_string(),
+        ) {
             app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
         }
     }
@@ -256,17 +256,18 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         .clicked()
     {
         // `set_configuracao` tratado, nunca `let _ = Result` (#53).
-        match app
-            .db
-            .set_configuracao("backup_automatico", &backup.to_string())
-        {
+        match app.db.set_configuracao(
+            crate::data::models::chaves_config::BACKUP_AUTOMATICO,
+            &backup.to_string(),
+        ) {
             Ok(()) => app.invalidar_cache_dados(),
             Err(erro) => app.set_status(format!("Não foi possível salvar a preferência: {erro}.")),
         }
         if backup {
             match app.db.fazer_backup_automatico() {
                 Ok(Some(caminho)) => {
-                    app.set_status(format!("Backup criado em {}", caminho.display()))
+                    app.invalidar_cache_dados();
+                    app.set_status(format!("Backup criado em {}", caminho.display()));
                 }
                 Ok(None) => app.set_status("Backup não disponível para este banco."),
                 Err(e) => app.set_status(format!("Não foi possível criar o backup: {}", e)),
@@ -275,10 +276,65 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     }
     if ui.button("Fazer backup agora").clicked() {
         match app.db.fazer_backup_automatico() {
-            Ok(Some(caminho)) => app.set_status(format!("Backup criado em {}", caminho.display())),
+            Ok(Some(caminho)) => {
+                app.invalidar_cache_dados();
+                app.set_status(format!("Backup criado em {}", caminho.display()));
+            }
             Ok(None) => app.set_status("Backup não disponível para este banco."),
             Err(e) => app.set_status(format!("Não foi possível criar o backup: {}", e)),
         }
+    }
+
+    // #146: restaurar a partir de um backup já existente (o mais novo primeiro).
+    secao(ui, "Restaurar backup", &p);
+    let backups = match app.dados_em_cache("backups_lista", |db| db.listar_backups()) {
+        Ok(v) => v,
+        Err(erro) => {
+            theme::aviso_erro(ui, &format!("Não foi possível listar os backups: {erro}"));
+            Vec::new()
+        }
+    };
+    if backups.is_empty() {
+        ui.label(
+            egui::RichText::new("Nenhum backup encontrado ainda. Backups automáticos são criados na abertura do app.")
+                .size(12.0)
+                .color(p.ink_soft),
+        );
+    } else {
+        for backup in backups.iter().rev().take(5) {
+            let nome = backup
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| backup.display().to_string());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(nome).size(12.0).color(p.ink));
+                if app.ui.confirmar_restauracao.as_deref() == Some(backup.as_path()) {
+                    if theme::botao_acao(
+                        ui,
+                        "Confirmar restauração",
+                        "Substituir os dados atuais pelo backup (um backup do estado atual é criado antes)",
+                        p.wine,
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        let escolhido = backup.clone();
+                        app.ui.confirmar_restauracao = None;
+                        app.restaura_backup(&escolhido);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        app.ui.confirmar_restauracao = None;
+                    }
+                } else if ui.button("Restaurar…").clicked() {
+                    app.ui.confirmar_restauracao = Some(backup.clone());
+                }
+            });
+        }
+        ui.label(
+            egui::RichText::new("Restaurar volta favoritos, anotações, planos e configurações ao estado do backup. Um backup do estado atual é criado antes.")
+                .size(11.0)
+                .color(p.ink_soft),
+        );
     }
 
     ui.add_space(8.0);
@@ -299,7 +355,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .fill(if ativo { p.gold_wash } else { p.surface });
             if ui.add(botao).clicked() {
                 // `set_configuracao` tratado, nunca `let _ = Result` (#53).
-                match app.db.set_configuracao("formato_exportacao", chave) {
+                match app.db.set_configuracao(
+                    crate::data::models::chaves_config::FORMATO_EXPORTACAO,
+                    chave,
+                ) {
                     Ok(()) => app.invalidar_cache_dados(),
                     Err(erro) => {
                         app.set_status(format!("Não foi possível salvar o formato: {erro}."))
@@ -309,17 +368,6 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
     });
     if ui.button("Exportar meus dados").clicked() {
-        let caminho = caminho_exportacao();
-        if let Some(pai) = caminho.parent() {
-            // `create_dir_all` devolve `io::Result`; não `let _ = Result` (#53).
-            if let Err(erro) = std::fs::create_dir_all(pai) {
-                app.set_status(format!(
-                    "Não foi possível criar a pasta de exportação {}: {erro}.",
-                    pai.display()
-                ));
-                return;
-            }
-        }
         // #53: `configuracoes` não é mascarado para "json" silenciosamente.
         let formato = match app.dados_em_cache("configuracoes", |db| db.configuracoes()) {
             Ok(c) => c.formato_exportacao,
@@ -330,10 +378,15 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 "json".to_string()
             }
         };
-        let destino = match formato.as_str() {
-            "txt" => caminho.with_extension("txt"),
-            "pdf" => caminho.with_extension("pdf"),
-            _ => caminho.with_extension("json"),
+        // #147: destino/nome escolhidos no diálogo nativo (nada sobrescrito às cegas).
+        let (extensao, rotulo) = match formato.as_str() {
+            "txt" => ("txt", "Texto (TXT)"),
+            "pdf" => ("pdf", "PDF"),
+            _ => ("json", "JSON"),
+        };
+        let Some(destino) = crate::app::dialogo_salvar_exportacao(extensao, rotulo) else {
+            app.set_status("Exportação cancelada.");
+            return;
         };
         let resultado = match formato.as_str() {
             "txt" => app.db.exportar_txt(&destino),
@@ -422,20 +475,4 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 fn secao(ui: &mut egui::Ui, titulo: &str, p: &Palette) {
     ui.label(egui::RichText::new(titulo).size(16.0).strong().color(p.ink));
     ui.add_space(8.0);
-}
-
-fn caminho_exportacao() -> std::path::PathBuf {
-    // #53: erros de ambiente não são mascarados por `unwrap_or_else`.
-    // `HOME`/`USERPROFILE` ausentes caem para o diretório atual de forma
-    // explícita; falhas de `current_dir` também têm fallback explícito.
-    let casa = match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        Ok(casa) => casa,
-        Err(_) => match std::env::current_dir() {
-            Ok(dir) => dir.to_string_lossy().into_owned(),
-            Err(_) => ".".to_string(),
-        },
-    };
-    std::path::PathBuf::from(casa)
-        .join("Documents")
-        .join("biblia-sagrada-export.json")
 }

@@ -79,6 +79,46 @@ jobs:
         # sistema, não entrada do usuário. Revisar a cada bump do eframe.
         run: cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 
+  # #160: licenças/bans/advisories via cargo-deny (config em deny.toml).
+  deny:
+    name: deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo deny check
+        run: cargo deny check
+
+  # #162: evidência visual por PR — captura Início/Bíblia/Configurações sob
+  # Xvfb e anexa os PNGs ao run (sem diff automático frágil).
+  screenshots:
+    name: screenshots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar bibliotecas do sistema, Xvfb e ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libasound2-dev libfontconfig1-dev xvfb imagemagick
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Capturar telas (Xvfb)
+        env:
+          BIBLIA_DEMO_PAGES: "inicio biblia configuracoes"
+        run: bash scripts/capture-screenshots.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: error
+
   fmt:
     name: fmt
     runs-on: ubuntu-24.04

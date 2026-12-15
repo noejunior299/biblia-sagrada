@@ -1,6 +1,8 @@
 [package]
 name = "biblia-sagrada"
 version = "1.4.10"
+# #160: MSRV declarada (a mais restritiva das dependências é o rusqlite 0.44).
+rust-version = "1.89"
 edition = "2021"
 description = "Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust"
 license = "MIT"
@@ -28,6 +30,7 @@ notify-rust = "4"
 
 muda = { version = "0.22", default-features = false }
 raw-window-handle = "0.6"
+rfd = "0.18.0"
 
 [package.metadata.deb]
 maintainer = "Equipe Bíblia Sagrada <bibliasagrada@noejunior.me>"

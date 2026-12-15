@@ -14,7 +14,32 @@ pub const VERSAO_EXPORTACAO: u32 = 2;
 ///
 /// Versão 1: schema original. Versão 2 (issues #58/#59): `favoritos.cor`,
 /// `tags`, `favorito_tags`, `planos_leitura`, `plano_itens`, `plano_progresso`.
-pub const VERSAO_SCHEMA: i32 = 5;
+/// Versão 6 (#155): `tempo_leitura_dia` (minutos de leitura por dia).
+pub const VERSAO_SCHEMA: i32 = 6;
+
+/// Nomes das chaves da tabela `configuracoes` (#150: fonte única — nada de
+/// literais soltos nos pontos de leitura/escrita).
+pub mod chaves_config {
+    pub const TEMA: &str = "tema";
+    pub const TAMANHO_FONTE: &str = "tamanho_fonte";
+    pub const FAMILIA_FONTE: &str = "familia_fonte";
+    pub const MOSTRAR_NUMEROS: &str = "mostrar_numeros";
+    pub const VERSAO_BIBLIA: &str = "versao_biblia";
+    pub const BACKUP_AUTOMATICO: &str = "backup_automatico";
+    pub const NOTIFICACAO_VERSICULO_DIA: &str = "notificacao_versiculo_dia";
+    pub const NOTIFICACAO_PLANO: &str = "notificacao_plano";
+    pub const FORMATO_EXPORTACAO: &str = "formato_exportacao";
+    pub const REDUCE_MOTION: &str = "reduce_motion";
+    pub const ESCALA_GLOBAL: &str = "escala_global";
+    pub const BUSCA_LIMITE: &str = "busca_limite";
+    pub const BUSCA_ESCOPO: &str = "busca_escopo";
+    pub const ATALHO_PROXIMO_CAPITULO: &str = "atalho_proximo_capitulo";
+    pub const ATALHO_CAPITULO_ANTERIOR: &str = "atalho_capitulo_anterior";
+    pub const SIDEBAR_RECOLHIDA: &str = "sidebar_recolhida";
+    /// Aliases legados aceitos na leitura (bancos antigos).
+    pub const LEGADO_FAMILIA: &str = "familia";
+    pub const LEGADO_MOSTRAR_NUMEROS: &str = "mostrar_numeros_versiculos";
+}
 
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

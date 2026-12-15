@@ -143,6 +143,7 @@ pub fn fazer_backup_com(
             EstrategiaBackup::RusqliteBackup => rusqlite_backup(conn, &temp)?,
         }
         integridade_ok(&temp)?; // abrir backup + integrity_check == ok (#51)
+        restringir_0600(&temp); // #158: backup é dado pessoal
         fs::rename(&temp, &destino)?; // atômico, mesmo filesystem
         Ok(())
     })();
@@ -156,6 +157,18 @@ pub fn fazer_backup_com(
     rotacionar(backups_dir, retencao)?;
     Ok(destino)
 }
+
+/// Restringe o arquivo a `0600` no Unix (#158); no-op fora do Unix.
+#[cfg(unix)]
+fn restringir_0600(caminho: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if caminho.exists() {
+        let _ = fs::set_permissions(caminho, fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(not(unix))]
+fn restringir_0600(_caminho: &Path) {}
 
 /// `VACUUM INTO <temp>`: snapshot consistente, `-wal` aplicado, sem `fs::copy`.
 /// O `temp` **não pode existir**; o chamador o remove antes.

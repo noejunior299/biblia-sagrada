@@ -3,6 +3,8 @@
 //! Cada página recebe o `Ui` do `CentralPanel`; os overlays recebem o `Context`.
 //! Cores e fontes vêm sempre de `crate::theme`.
 
+use std::path::PathBuf;
+
 use crate::data::models::{PlanoDia, PlanoItem, PlanoLeitura, Progresso};
 
 /// Estado de UI que antes vivia em `thread_local!` (#55).
@@ -92,6 +94,12 @@ pub struct EstadoUi {
     pub editor_rascunho: Option<(i64, Option<i64>, String, String)>,
     /// Confirmação de descarte de alterações não salvas.
     pub editor_confirma: bool,
+    // ---- Backup: restauração (#146) e formato do card (#156) ----
+    /// Backup aguardando confirmação de restauração em Configurações.
+    pub confirmar_restauracao: Option<PathBuf>,
+    /// Formato escolhido para o card do versículo do dia.
+    pub formato_card: crate::data::card::FormatoCard,
+
     // ---- "Ir para referência" (#44) ----
     /// O campo de referência assume o foco ao abrir.
     pub referencia_foco: bool,
@@ -143,6 +151,8 @@ impl Default for EstadoUi {
             editor_original: (String::new(), String::new()),
             editor_rascunho: None,
             editor_confirma: false,
+            confirmar_restauracao: None,
+            formato_card: crate::data::card::FormatoCard::Quadrado,
             referencia_foco: true,
             erro_referencia: String::new(),
         }

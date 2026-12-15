@@ -3,6 +3,7 @@
 pub mod backup;
 pub mod card;
 pub mod export;
+pub mod ics;
 pub mod models;
 pub mod seed;
 pub mod service;

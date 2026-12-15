@@ -1,4 +1,4 @@
-use chrono::{Local, Timelike};
+use chrono::{Datelike, Local, Timelike};
 use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
@@ -43,20 +43,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 Vec::new()
             }
         };
-    let favoritos = match app.dados_em_cache("favoritos", |db| db.favoritos()) {
-        Ok(v) => v,
-        Err(erro) => {
-            erro_leitura = Some(format!("Favoritos indisponíveis: {erro}"));
-            Vec::new()
-        }
-    };
-    let anotacoes = match app.dados_em_cache("anotacoes", |db| db.anotacoes()) {
-        Ok(v) => v,
-        Err(erro) => {
-            erro_leitura = Some(format!("Anotações indisponíveis: {erro}"));
-            Vec::new()
-        }
-    };
+    // #149: favoritos/anotações vêm do estado (já recarregado nas mutações) —
+    // sem consulta nem clone de coleção por frame. As seções abaixo usam
+    // laços por índice com ação adiada para não segurar borrow de `app`.
     if let Some(msg) = &erro_leitura {
         app.set_status(msg.clone());
         theme::aviso_erro(ui, msg);
@@ -203,9 +192,77 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
     }
 
+    // #155: tempo de leitura dos últimos 7 dias (barras proporcionais).
+    ui.add_space(28.0);
+    titulo(ui, "Tempo de leitura", &p);
+    let hoje = Local::now().date_naive();
+    let inicio_janela = (hoje - chrono::Duration::days(6))
+        .format("%Y-%m-%d")
+        .to_string();
+    let fim_janela = hoje.format("%Y-%m-%d").to_string();
+    match app.dados_em_cache("tempo_leitura_semana", |db| {
+        db.tempo_leitura_entre(&inicio_janela, &fim_janela)
+    }) {
+        Ok(registros) => {
+            let mut dias: Vec<(String, u64)> = Vec::with_capacity(7);
+            for desloc in (0..7).rev() {
+                let dia = (hoje - chrono::Duration::days(desloc))
+                    .format("%Y-%m-%d")
+                    .to_string();
+                let segundos = registros
+                    .iter()
+                    .find(|(d, _)| d == &dia)
+                    .map(|(_, s)| *s)
+                    .unwrap_or(0);
+                dias.push((dia, segundos));
+            }
+            let total_min = dias.iter().map(|d| d.1).sum::<u64>() / 60;
+            ui.label(
+                egui::RichText::new(format!("{total_min} min de leitura nos últimos 7 dias"))
+                    .size(13.0)
+                    .color(p.ink_soft),
+            );
+            ui.add_space(6.0);
+            let maximo = dias.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f32;
+            ui.horizontal(|ui| {
+                for (dia, segundos) in &dias {
+                    ui.vertical(|ui| {
+                        let altura_barra = (*segundos as f32 / maximo) * 44.0;
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(30.0, 60.0), egui::Sense::hover());
+                        if *segundos > 0 {
+                            let base = rect.max.y - 16.0;
+                            let barra = egui::Rect::from_min_max(
+                                egui::pos2(rect.min.x + 5.0, base - altura_barra),
+                                egui::pos2(rect.max.x - 5.0, base),
+                            );
+                            ui.painter().rect_filled(barra, 3.0, p.gold);
+                        }
+                        let rotulo_dia = dia
+                            .parse::<chrono::NaiveDate>()
+                            .map(|d| match d.weekday() {
+                                chrono::Weekday::Mon => "Seg",
+                                chrono::Weekday::Tue => "Ter",
+                                chrono::Weekday::Wed => "Qua",
+                                chrono::Weekday::Thu => "Qui",
+                                chrono::Weekday::Fri => "Sex",
+                                chrono::Weekday::Sat => "Sáb",
+                                chrono::Weekday::Sun => "Dom",
+                            })
+                            .unwrap_or("");
+                        ui.label(egui::RichText::new(rotulo_dia).size(10.0).color(p.ink_soft));
+                    });
+                }
+            });
+        }
+        Err(erro) => {
+            theme::aviso_erro(ui, &format!("Tempo de leitura indisponível: {erro}"));
+        }
+    }
+
     ui.add_space(28.0);
     titulo(ui, "Favoritos recentes", &p);
-    if favoritos.is_empty() {
+    if app.favoritos.is_empty() {
         ui.label(
             egui::RichText::new(
                 "Nenhum favorito ainda. Use o botão Favoritar ao lado de um versículo.",
@@ -214,7 +271,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
         );
     } else {
-        for f in favoritos.iter().take(3) {
+        // #149: por índice no estado, com a abertura adiada para depois do laço.
+        let mut abrir_favorito: Option<i64> = None;
+        for f in app.favoritos.iter().take(3) {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(crate::util::referencia(
@@ -232,15 +291,18 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .color(p.ink_soft),
                 );
                 if ui.button("Ler").clicked() {
-                    app.abrir_versiculo(f.versiculo_id);
+                    abrir_favorito = Some(f.versiculo_id);
                 }
             });
+        }
+        if let Some(id) = abrir_favorito {
+            app.abrir_versiculo(id);
         }
     }
 
     ui.add_space(28.0);
     titulo(ui, "Anotações recentes", &p);
-    if anotacoes.is_empty() {
+    if app.anotacoes.is_empty() {
         ui.label(
             egui::RichText::new(
                 "Nenhuma anotação ainda. Escreva o que um versículo desperta em você.",
@@ -249,7 +311,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
         );
     } else {
-        for a in anotacoes.iter().take(3) {
+        // #149: por índice no estado, com a edição adiada para depois do laço.
+        let mut abrir_anotacao: Option<(i64, i64)> = None;
+        for a in app.anotacoes.iter().take(3) {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(&a.titulo)
@@ -267,9 +331,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .color(p.gold),
                 );
                 if ui.button("Abrir").clicked() {
-                    app.editar_anotacao(a.versiculo_id, Some(a.id));
+                    abrir_anotacao = Some((a.versiculo_id, a.id));
                 }
             });
+        }
+        if let Some((versiculo_id, anotacao_id)) = abrir_anotacao {
+            app.editar_anotacao(versiculo_id, Some(anotacao_id));
         }
     }
 

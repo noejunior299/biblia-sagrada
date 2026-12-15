@@ -334,6 +334,60 @@ fn biblia_marca_capitulo_lido() {
     assert!(!app.capitulo_lido);
 }
 
+/// #152: soltar arquivo `.json` na janela vira importação pendente (nunca
+/// importa direto); outro tipo só avisa.
+#[test]
+fn arquivos_soltos_viram_importacao_pendente() {
+    let (_ctx, mut app) = app_de_teste();
+    app.receber_arquivos_soltos(&[std::path::PathBuf::from("/tmp/notas.txt")]);
+    assert!(app.importacao_pendente.is_none());
+    app.receber_arquivos_soltos(&[
+        std::path::PathBuf::from("/tmp/notas.txt"),
+        std::path::PathBuf::from("/tmp/export.JSON"),
+    ]);
+    assert_eq!(
+        app.importacao_pendente.as_deref(),
+        Some(std::path::Path::new("/tmp/export.JSON"))
+    );
+}
+
+/// #151/#154: título dinâmico por página/capítulo e texto falado do capítulo.
+#[test]
+fn titulo_e_texto_de_leitura() {
+    let (_ctx, mut app) = app_de_teste();
+    app.pagina = Pagina::Inicio;
+    assert_eq!(app.titulo_janela_atual(), "Bíblia Sagrada — Início");
+    app.pagina = Pagina::Biblia;
+    app.carregar_capitulo().expect("carregar capítulo");
+    let nome = app.livros[app.livro_idx].nome.clone();
+    assert_eq!(
+        app.titulo_janela_atual(),
+        format!("{nome} {} — Bíblia Sagrada", app.capitulo)
+    );
+
+    let versiculos = vec![
+        crate::data::models::Versiculo {
+            id: 1,
+            livro_id: 1,
+            capitulo: 117,
+            numero: 1,
+            texto: "Louvai ao Senhor".to_string(),
+        },
+        crate::data::models::Versiculo {
+            id: 2,
+            livro_id: 1,
+            capitulo: 117,
+            numero: 2,
+            texto: "todas as nações".to_string(),
+        },
+    ];
+    let texto = crate::app::texto_para_leitura("Salmos", 117, &versiculos);
+    assert_eq!(
+        texto,
+        "Salmos, capítulo 117. Versículo 1: Louvai ao Senhor. Versículo 2: todas as nações. "
+    );
+}
+
 /// #97: teste de interação real com `egui_kittest` (AccessKit):
 /// clicar no item "Planos" da sidebar navega para a página.
 #[test]

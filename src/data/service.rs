@@ -33,6 +33,10 @@ use crate::data::models::{
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
 
+/// Teto do arquivo de importação (#159): acima disso, o JSON é recusado
+/// antes de ser lido para a memória (exportações reais têm poucos MB).
+pub const LIMITE_IMPORTACAO_BYTES: u64 = 100 * 1024 * 1024;
+
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS livros (
     id INTEGER PRIMARY KEY,
@@ -175,21 +179,45 @@ const COLUNAS_BUSCA: &str = "v.id AS versiculo_id, l.nome AS livro_nome, \
      v.texto, l.testamento";
 
 const CONFIG_PADRAO: &[(&str, &str)] = &[
-    ("tema", "claro"),
-    ("tamanho_fonte", "media"),
-    ("familia_fonte", "serif"),
-    ("mostrar_numeros", "true"),
-    ("versao_biblia", "King James em Português"),
-    ("backup_automatico", "true"),
-    ("notificacao_versiculo_dia", "true"),
-    ("notificacao_plano", "true"),
-    ("formato_exportacao", "json"),
-    ("reduce_motion", "false"),
-    ("escala_global", "1.0"),
-    ("busca_limite", "50"),
-    ("busca_escopo", "versiculos"),
-    ("atalho_proximo_capitulo", "Right"),
-    ("atalho_capitulo_anterior", "Left"),
+    (crate::data::models::chaves_config::TEMA, "claro"),
+    (crate::data::models::chaves_config::TAMANHO_FONTE, "media"),
+    (crate::data::models::chaves_config::FAMILIA_FONTE, "serif"),
+    (crate::data::models::chaves_config::MOSTRAR_NUMEROS, "true"),
+    (
+        crate::data::models::chaves_config::VERSAO_BIBLIA,
+        "King James em Português",
+    ),
+    (
+        crate::data::models::chaves_config::BACKUP_AUTOMATICO,
+        "true",
+    ),
+    (
+        crate::data::models::chaves_config::NOTIFICACAO_VERSICULO_DIA,
+        "true",
+    ),
+    (
+        crate::data::models::chaves_config::NOTIFICACAO_PLANO,
+        "true",
+    ),
+    (
+        crate::data::models::chaves_config::FORMATO_EXPORTACAO,
+        "json",
+    ),
+    (crate::data::models::chaves_config::REDUCE_MOTION, "false"),
+    (crate::data::models::chaves_config::ESCALA_GLOBAL, "1.0"),
+    (crate::data::models::chaves_config::BUSCA_LIMITE, "50"),
+    (
+        crate::data::models::chaves_config::BUSCA_ESCOPO,
+        "versiculos",
+    ),
+    (
+        crate::data::models::chaves_config::ATALHO_PROXIMO_CAPITULO,
+        "Right",
+    ),
+    (
+        crate::data::models::chaves_config::ATALHO_CAPITULO_ANTERIOR,
+        "Left",
+    ),
 ];
 
 /// Aliases aceitos pelo parser de referência. O alvo é sempre uma abreviação
@@ -336,12 +364,17 @@ impl SqliteBibliaService {
 
     /// Abre um banco em arquivo arbitrário (útil em testes e migrações).
     pub fn open_path(caminho: &Path) -> Result<Self> {
-        Self::inicializar(Connection::open(caminho)?, true).map(|(servico, _)| servico)
+        let servico =
+            Self::inicializar(Connection::open(caminho)?, true).map(|(servico, _)| servico)?;
+        restringir_permissoes_banco(caminho);
+        Ok(servico)
     }
 
     /// Variante de [`Self::abrir_com_progresso`] com caminho explícito.
     pub fn abrir_path_com_progresso(caminho: &Path) -> Result<(Self, EstadoImportacao)> {
-        Self::inicializar(Connection::open(caminho)?, false)
+        let (servico, estado) = Self::inicializar(Connection::open(caminho)?, false)?;
+        restringir_permissoes_banco(caminho);
+        Ok((servico, estado))
     }
 
     /// Banco em memória, com o mesmo schema/seed; usado pelos testes.
@@ -498,6 +531,9 @@ impl SqliteBibliaService {
             }
             if versao < 5 {
                 migrar_v4_para_v5(&conn)?;
+            }
+            if versao < 6 {
+                migrar_v5_para_v6(&conn)?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
@@ -2056,11 +2092,11 @@ impl SqliteBibliaService {
             linhas.push(format!("DTSTART;VALUE=DATE:{}", data.format("%Y%m%d")));
             linhas.push(format!(
                 "SUMMARY:{}",
-                escapar_ics(&format!("{} — dia {dia}", plano.nome))
+                crate::data::ics::escapar_ics(&format!("{} — dia {dia}", plano.nome))
             ));
             linhas.push(format!(
                 "DESCRIPTION:{}",
-                escapar_ics(&capitulos.join(", "))
+                crate::data::ics::escapar_ics(&capitulos.join(", "))
             ));
             linhas.push("END:VEVENT".to_string());
         }
@@ -2069,7 +2105,7 @@ impl SqliteBibliaService {
         // continuações são dobradas com CRLF + um espaço inicial.
         let mut saida = String::new();
         for linha in &linhas {
-            saida.push_str(&dobrar_linha_ics(linha));
+            saida.push_str(&crate::data::ics::dobrar_linha_ics(linha));
             saida.push_str("\r\n");
         }
         Ok(saida)
@@ -2368,6 +2404,31 @@ impl SqliteBibliaService {
         self.executar_busca(&sql, None)
     }
 
+    /// Registra `segundos` de leitura no dia de hoje (#155, schema v6).
+    /// Chamadas repetidas somam no mesmo dia.
+    pub fn registrar_tempo_leitura(&self, segundos: u64) -> Result<()> {
+        if segundos == 0 {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO tempo_leitura_dia (dia, segundos) VALUES (?1, ?2) \
+             ON CONFLICT(dia) DO UPDATE SET segundos = segundos + ?2",
+            params![hoje_iso(), segundos as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Tempo de leitura por dia no intervalo `[inicio, fim]` (ISO), em ordem (#155).
+    pub fn tempo_leitura_entre(&self, inicio: &str, fim: &str) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT dia, segundos FROM tempo_leitura_dia WHERE dia >= ?1 AND dia <= ?2 ORDER BY dia")?;
+        let linhas = stmt.query_map(params![inicio, fim], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// Versículo determinístico do dia (#22).
     ///
     /// O dia do ano escolhe primeiro um dos 66 livros e depois um versículo
@@ -2439,61 +2500,62 @@ impl SqliteBibliaService {
         }
 
         let mut cfg = Configuracoes::default();
-        if let Some(v) = valores.get("tema") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::TEMA) {
             cfg.tema = parse_tema(v);
         }
-        if let Some(v) = valores.get("tamanho_fonte") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::TAMANHO_FONTE) {
             cfg.tamanho_fonte = parse_tamanho(v);
         }
         if let Some(v) = valores
-            .get("familia_fonte")
-            .or_else(|| valores.get("familia"))
+            .get(crate::data::models::chaves_config::FAMILIA_FONTE)
+            .or_else(|| valores.get(crate::data::models::chaves_config::LEGADO_FAMILIA))
         {
             cfg.familia_fonte = parse_familia(v);
         }
         if let Some(v) = valores
-            .get("mostrar_numeros")
-            .or_else(|| valores.get("mostrar_numeros_versiculos"))
+            .get(crate::data::models::chaves_config::MOSTRAR_NUMEROS)
+            .or_else(|| valores.get(crate::data::models::chaves_config::LEGADO_MOSTRAR_NUMEROS))
         {
             cfg.mostrar_numeros = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
         }
-        if let Some(v) = valores.get("reduce_motion") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::REDUCE_MOTION) {
             cfg.reduce_motion = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
         }
-        if let Some(v) = valores.get("busca_limite") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::BUSCA_LIMITE) {
             cfg.busca_limite = v
                 .parse::<u32>()
                 .unwrap_or(50)
                 .min(crate::data::models::LIMITE_BUSCA_MAXIMO);
         }
-        if let Some(v) = valores.get("busca_escopo") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::BUSCA_ESCOPO) {
             cfg.busca_escopo = v.clone();
         }
-        if let Some(v) = valores.get("atalho_proximo_capitulo") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::ATALHO_PROXIMO_CAPITULO) {
             cfg.atalho_proximo_capitulo = v.clone();
         }
-        if let Some(v) = valores.get("atalho_capitulo_anterior") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::ATALHO_CAPITULO_ANTERIOR) {
             cfg.atalho_capitulo_anterior = v.clone();
         }
-        if let Some(v) = valores.get("escala_global") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::ESCALA_GLOBAL) {
             if let Ok(escala) = v.trim().parse::<f32>() {
                 cfg.escala_global = escala.clamp(0.5, 3.0);
             }
         }
-        if let Some(v) = valores.get("versao_biblia") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::VERSAO_BIBLIA) {
             cfg.versao_biblia = v.clone();
         }
-        if let Some(v) = valores.get("backup_automatico") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::BACKUP_AUTOMATICO) {
             cfg.backup_automatico = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
         }
-        if let Some(v) = valores.get("notificacao_plano") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::NOTIFICACAO_PLANO) {
             cfg.notificacao_plano = v == "true";
         }
-        if let Some(v) = valores.get("notificacao_versiculo_dia") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::NOTIFICACAO_VERSICULO_DIA)
+        {
             cfg.notificacao_versiculo_dia =
                 v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
         }
-        if let Some(v) = valores.get("formato_exportacao") {
+        if let Some(v) = valores.get(crate::data::models::chaves_config::FORMATO_EXPORTACAO) {
             cfg.formato_exportacao = v.clone();
         }
         Ok(cfg)
@@ -2853,6 +2915,42 @@ impl SqliteBibliaService {
         crate::data::backup::listar_backups(&dir.join("biblia-sagrada").join("backups"))
     }
 
+    /// Valida um backup (existe + `integrity_check`) sem modificar nada (#146).
+    pub fn validar_backup(&self, backup: &Path) -> Result<()> {
+        crate::data::backup::validar_backup(backup)
+    }
+
+    /// Restaura o banco a partir de um backup (#146).
+    ///
+    /// Faz antes um backup automático do estado atual (para poder voltar),
+    /// fecha a conexão, restaura por rename atômico (`backup::restaurar_backup`)
+    /// e reabre o banco no lugar. Em banco temporário (sem arquivo) devolve
+    /// erro claro — não há `biblia.db` para trocar.
+    pub fn restaurar_de_backup(&mut self, backup: &Path) -> Result<()> {
+        let caminho = caminho_padrao()?;
+        if !caminho.exists() {
+            return Err(BibliaError::Outro(
+                "não há banco em arquivo para restaurar (modo temporário)".into(),
+            ));
+        }
+        // Snapshot do estado atual antes de trocar o arquivo (#146).
+        self.fazer_backup_automatico()?;
+        self.validar_backup(backup)?;
+        // Fecha a conexão: o rename atômico não pode ocorrer com o banco aberto.
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let antiga = std::mem::replace(&mut self.conn, Connection::open_in_memory()?);
+        drop(antiga);
+        crate::data::backup::restaurar_backup(backup, &caminho)?;
+        // `Self` implementa `Drop`: trocar os campos via `swap` (sem mover).
+        let mut reaberto = Self::open_path(&caminho)?;
+        std::mem::swap(&mut self.conn, &mut reaberto.conn);
+        std::mem::swap(&mut self.fts, &mut reaberto.fts);
+        self.ultimo_registrado
+            .set(reaberto.ultimo_registrado.take());
+        std::mem::swap(&mut self.importacao, &mut reaberto.importacao);
+        Ok(())
+    }
+
     /// Importa um arquivo produzido por [`Self::exportar`] (#23).
     ///
     /// Valida a versão do schema (exports sem a chave são tratados como
@@ -2860,6 +2958,13 @@ impl SqliteBibliaService {
     /// em uma única transação, com rollback em qualquer erro. O texto
     /// bíblico nunca é apagado.
     pub fn importar(&self, caminho: &Path) -> Result<()> {
+        // #159: recusar arquivos gigantes antes de ler tudo para a memória.
+        let tamanho = std::fs::metadata(caminho)?.len();
+        if tamanho > LIMITE_IMPORTACAO_BYTES {
+            return Err(BibliaError::Outro(format!(
+                "arquivo de importação muito grande ({tamanho} bytes; máximo {LIMITE_IMPORTACAO_BYTES})"
+            )));
+        }
         let conteudo = std::fs::read_to_string(caminho)?;
         let documento: Value = serde_json::from_str(&conteudo)?;
         let objeto = documento.as_object().ok_or_else(|| {
@@ -4092,8 +4197,10 @@ mod testes {
         assert!(cfg.mostrar_numeros);
         assert_eq!(cfg.versao_biblia, "King James em Português");
 
-        s.set_configuracao("tema", "escuro").unwrap();
-        s.set_configuracao("tema", "sistema").unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::TEMA, "escuro")
+            .unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::TEMA, "sistema")
+            .unwrap();
         assert_eq!(s.configuracoes().unwrap().tema, Tema::Sistema);
 
         for cap in 1..=60 {
@@ -4427,9 +4534,15 @@ mod testes {
         origem
             .salvar_anotacao(3, "Estudo", "Anotação de teste")
             .unwrap();
-        origem.set_configuracao("tema", "escuro").unwrap();
-        origem.set_configuracao("tamanho_fonte", "grande").unwrap();
-        origem.set_configuracao("mostrar_numeros", "false").unwrap();
+        origem
+            .set_configuracao(crate::data::models::chaves_config::TEMA, "escuro")
+            .unwrap();
+        origem
+            .set_configuracao(crate::data::models::chaves_config::TAMANHO_FONTE, "grande")
+            .unwrap();
+        origem
+            .set_configuracao(crate::data::models::chaves_config::MOSTRAR_NUMEROS, "false")
+            .unwrap();
         origem.registrar_historico(1, 2).unwrap();
         origem.registrar_historico(40, 3).unwrap();
         origem.registrar_versiculo(7).unwrap();
@@ -5285,12 +5398,27 @@ mod testes {
         s.adicionar_plano_item(plano_id, 1, 1, 1).unwrap();
         s.set_plano_repetir(plano_id, true).unwrap();
         s.pausar_plano(plano_id).unwrap();
-        s.set_configuracao("reduce_motion", "true").unwrap();
-        s.set_configuracao("escala_global", "1.5").unwrap();
-        s.set_configuracao("atalho_proximo_capitulo", "N").unwrap();
-        s.set_configuracao("atalho_capitulo_anterior", "P").unwrap();
-        s.set_configuracao("busca_escopo", "favoritos").unwrap();
-        s.set_configuracao("busca_limite", "25").unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::REDUCE_MOTION, "true")
+            .unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::ESCALA_GLOBAL, "1.5")
+            .unwrap();
+        s.set_configuracao(
+            crate::data::models::chaves_config::ATALHO_PROXIMO_CAPITULO,
+            "N",
+        )
+        .unwrap();
+        s.set_configuracao(
+            crate::data::models::chaves_config::ATALHO_CAPITULO_ANTERIOR,
+            "P",
+        )
+        .unwrap();
+        s.set_configuracao(
+            crate::data::models::chaves_config::BUSCA_ESCOPO,
+            "favoritos",
+        )
+        .unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::BUSCA_LIMITE, "25")
+            .unwrap();
 
         let caminho = std::env::temp_dir().join("biblia-sagrada-roundtrip120-teste.json");
         s.exportar(&caminho).unwrap();
@@ -5299,7 +5427,8 @@ mod testes {
         s.marcar_capitulo_lido(1, 2, false).unwrap();
         s.retomar_plano(plano_id).unwrap();
         s.set_plano_repetir(plano_id, false).unwrap();
-        s.set_configuracao("escala_global", "1.0").unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::ESCALA_GLOBAL, "1.0")
+            .unwrap();
         s.importar(&caminho).unwrap();
 
         assert!(s.capitulo_lido(1, 1).unwrap());
@@ -5334,6 +5463,66 @@ mod testes {
         let linhas = s.linhas_relatorio().unwrap();
         assert!(linhas[0].contains("marcador: ouro"), "{:?}", linhas[0]);
         assert!(linhas[0].contains("tags: fé"), "{:?}", linhas[0]);
+    }
+
+    #[test]
+    fn tempo_leitura_registra_soma_e_consulta() {
+        let s = servico();
+        let hoje = hoje_iso();
+        s.registrar_tempo_leitura(90).unwrap();
+        s.registrar_tempo_leitura(30).unwrap();
+        s.registrar_tempo_leitura(0).unwrap();
+        let dias = s.tempo_leitura_entre("2000-01-01", "2999-01-01").unwrap();
+        assert_eq!(dias, vec![(hoje, 120)]);
+    }
+
+    #[test]
+    fn importar_recusa_arquivo_acima_do_limite() {
+        let s = servico();
+        let caminho = std::env::temp_dir().join("biblia-sagrada-import-gigante-teste.json");
+        let arquivo = std::fs::File::create(&caminho).unwrap();
+        arquivo
+            .set_len(LIMITE_IMPORTACAO_BYTES + 1)
+            .expect("criar arquivo esparso acima do limite");
+        drop(arquivo);
+        let erro = s.importar(&caminho).unwrap_err().to_string();
+        assert!(erro.contains("muito grande"), "{erro}");
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn validar_backup_aceita_backup_integro_e_recusa_inexistente() {
+        let s = servico();
+        assert!(s
+            .validar_backup(std::path::Path::new("/nao/existe.db"))
+            .is_err());
+        let dir = std::env::temp_dir().join(format!(
+            "biblia-sagrada-validar-teste-{}",
+            std::process::id()
+        ));
+        let backup = crate::data::backup::fazer_backup(&s.conn, &dir, 7).unwrap();
+        s.validar_backup(&backup).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn banco_e_backup_com_permissao_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let base =
+            std::env::temp_dir().join(format!("biblia-sagrada-perm-teste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let caminho = base.join("biblia.db");
+        let s = SqliteBibliaService::open_path(&caminho).unwrap();
+        let modo = std::fs::metadata(&caminho).unwrap().permissions().mode();
+        assert_eq!(modo & 0o777, 0o600, "biblia.db deve ser 0600");
+        let dir = base.join("backups");
+        let backup = crate::data::backup::fazer_backup(&s.conn, &dir, 7).unwrap();
+        let modo_backup = std::fs::metadata(&backup).unwrap().permissions().mode();
+        assert_eq!(modo_backup & 0o777, 0o600, "backup deve ser 0600");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -5504,8 +5693,13 @@ mod testes {
         assert_eq!(anot.itens[0].versiculo_id, 1);
 
         // Persistência de escopo/limite.
-        s.set_configuracao("busca_escopo", "anotacoes").unwrap();
-        s.set_configuracao("busca_limite", "100").unwrap();
+        s.set_configuracao(
+            crate::data::models::chaves_config::BUSCA_ESCOPO,
+            "anotacoes",
+        )
+        .unwrap();
+        s.set_configuracao(crate::data::models::chaves_config::BUSCA_LIMITE, "100")
+            .unwrap();
         let cfg = s.configuracoes().unwrap();
         assert_eq!(cfg.busca_escopo, "anotacoes");
         assert_eq!(cfg.busca_limite, 100);
@@ -5775,6 +5969,19 @@ fn migrar_v4_para_v5(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Schema v6 (#155): tempo de leitura agregado por dia.
+const SCHEMA_V6_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS tempo_leitura_dia (
+    dia TEXT PRIMARY KEY,
+    segundos INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
+fn migrar_v5_para_v6(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_V6_SQL)?;
+    Ok(())
+}
+
 fn migrar_v3_para_v4(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_V4_SQL)?;
     for (coluna, sql) in [
@@ -5810,55 +6017,32 @@ fn coluna_existe(conn: &Connection, tabela: &str, coluna: &str) -> Result<bool> 
     Ok(false)
 }
 
+/// Restringe o arquivo do banco (e `-wal`/`-shm`) a `0600` no Unix (#158).
+///
+/// Anotações e histórico são dados pessoais; o `umask` padrão costuma deixar
+/// banco e backups legíveis por qualquer usuário local da máquina.
+#[cfg(unix)]
+fn restringir_permissoes_banco(caminho: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for sufixo in ["", "-wal", "-shm"] {
+        let mut nome = caminho.as_os_str().to_os_string();
+        nome.push(sufixo);
+        let alvo = PathBuf::from(nome);
+        if alvo.exists() {
+            let _ = std::fs::set_permissions(&alvo, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restringir_permissoes_banco(_caminho: &Path) {}
+
 fn hoje_iso() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 fn agora_iso_local() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
-/// Escapa texto para propriedades `.ics` (RFC 5545 §3.3.11).
-/// Dobra uma linha lógica do `.ics` em linhas físicas de até 75 octetos
-/// (RFC 5545 §3.1): a primeira leva até 75 octetos; as continuações levam
-/// um espaço inicial e até 74 octetos, sempre em fronteira de caractere.
-fn dobrar_linha_ics(linha: &str) -> String {
-    if linha.len() <= 75 {
-        return linha.to_string();
-    }
-    let mut saida = String::new();
-    let mut resto = linha;
-    let mut primeiro = true;
-    while !resto.is_empty() {
-        let limite = if primeiro { 75 } else { 74 };
-        if resto.len() <= limite {
-            if !primeiro {
-                saida.push(' ');
-            }
-            saida.push_str(resto);
-            break;
-        }
-        let mut corte = limite;
-        while !resto.is_char_boundary(corte) {
-            corte -= 1;
-        }
-        if !primeiro {
-            saida.push(' ');
-        }
-        saida.push_str(&resto[..corte]);
-        saida.push_str("\r\n");
-        resto = &resto[corte..];
-        primeiro = false;
-    }
-    saida
-}
-
-fn escapar_ics(texto: &str) -> String {
-    texto
-        .replace('\\', "\\\\")
-        .replace(';', "\\;")
-        .replace(',', "\\,")
-        .replace('\n', "\\n")
-}
-
 fn parse_data(s: &str) -> Option<NaiveDate> {
     let dia = s.get(0..10).unwrap_or(s);
     NaiveDate::parse_from_str(dia, "%Y-%m-%d").ok()
