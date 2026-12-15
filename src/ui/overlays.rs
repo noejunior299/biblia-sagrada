@@ -818,8 +818,15 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             // Textos conferidos com os atalhos implementados no App (#21).
             for (atalho, acao) in [
                 ("Ctrl + K", "Buscar, com o campo já em foco"),
+                ("Ctrl + F", "Ir para a busca"),
                 ("Ctrl + G", "Ir para referência"),
+                ("Ctrl + B", "Ir para a Bíblia"),
+                ("Ctrl + D", "Ir para Favoritos"),
+                ("Ctrl + Home", "Ir para o Início"),
                 ("Ctrl + ,", "Configurações"),
+                ("Ctrl + Q", "Sair do aplicativo"),
+                ("Ctrl + N", "Nova anotação no versículo selecionado"),
+                ("Ctrl + Shift + A", "Ir para Anotações"),
                 ("Ctrl + = / Ctrl + -", "Aumentar ou reduzir o texto"),
                 ("Ctrl + 0", "Restaurar o tamanho do texto"),
                 ("Ctrl + Shift + T", "Alternar tema"),

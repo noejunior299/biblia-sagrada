@@ -18,6 +18,7 @@ enum BibliaAcao {
     SalvarTrecho,
     RemoverTrecho(i64),
     CentralizarVersiculo,
+    AlternarFala,
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -76,6 +77,23 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.add_space(10.0);
         if ui.button("Escolher livro").clicked() {
             abrir_seletor = true;
+        }
+        ui.add_space(10.0);
+        // #154: ouvir o capítulo em voz alta (TTS do sistema) / parar.
+        let rotulo_fala = if app.falando() {
+            "Parar de ouvir"
+        } else {
+            "Ouvir capítulo"
+        };
+        if ui
+            .add_enabled(
+                app.falando() || !app.versiculos.is_empty(),
+                egui::Button::new(rotulo_fala)
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
+            .clicked()
+        {
+            acao = Some(BibliaAcao::AlternarFala);
         }
     });
     ui.add_space(8.0);
@@ -236,12 +254,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             // `widget_info`. Enter/Espaço seleciona.
                             // #81: fundo suave com a cor do marcador do
                             // favorito, se houver; sem marcador nada muda.
-                            let marcador_favorito = app
-                                .favoritos
-                                .iter()
-                                .find(|f| f.versiculo_id == vid)
-                                .and_then(|f| f.cor.as_deref())
-                                .and_then(theme::cor_marcador);
+                            // #148: mapa pré-computado (sem varrer favoritos por frame).
+                            let marcador_favorito = app.cores_favoritos.get(&vid).copied();
                             // #108: trecho (intervalo) tem precedência.
                             let marcador_trecho = app
                                 .marcadores_trecho
@@ -437,6 +451,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             // O laço do próximo frame rola até o selecionado (#54) e desliga.
             app.scroll_pendente = true;
         }
+        Some(BibliaAcao::AlternarFala) => app.alternar_fala(),
         None => {}
     }
 }

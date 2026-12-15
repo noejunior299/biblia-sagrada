@@ -1,5 +1,8 @@
 //! Estado global e comportamentos do aplicativo.
 
+use crate::app_sessao::{
+    caminho_sessao, sessao_restaurada, ArquivoStorage, SessaoSalva, SESSAO_KEY,
+};
 use crate::data::models::{
     BibliaError, Configuracoes, EscopoBusca, EstadoImportacao, FamiliaFonte, Paginacao,
     ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_MAXIMO,
@@ -30,20 +33,122 @@ fn caminho_banco() -> String {
     }
 }
 
-/// Arquivo padrão de exportação/importação (sem diálogo nativo novo).
+/// Pasta inicial dos diálogos de arquivo (#147): Documentos (ou o home).
+fn pasta_padrao_dialogos() -> Option<PathBuf> {
+    dirs::document_dir().or_else(dirs::home_dir)
+}
+
+/// Nome padrão datado para exportações (#147) — o usuário vê (e pode trocar)
+/// antes de salvar, então nada é sobrescrito às cegas.
+fn nome_exportacao_padrao(extensao: &str) -> String {
+    format!(
+        "biblia-sagrada-export-{}.{}",
+        chrono::Local::now().format("%Y-%m-%d"),
+        extensao
+    )
+}
+
+/// Diálogo "salvar" de exportação (#147): `None` = usuário cancelou.
+pub(crate) fn dialogo_salvar_exportacao(extensao: &str, rotulo_filtro: &str) -> Option<PathBuf> {
+    let mut dialogo = rfd::FileDialog::new()
+        .set_title("Exportar dados da Bíblia Sagrada")
+        .add_filter(rotulo_filtro, &[extensao])
+        .set_file_name(nome_exportacao_padrao(extensao));
+    if let Some(pasta) = pasta_padrao_dialogos() {
+        dialogo = dialogo.set_directory(pasta);
+    }
+    dialogo.save_file()
+}
+
+/// Diálogo "abrir" de importação (#147): `None` = usuário cancelou.
+fn dialogo_abrir_importacao() -> Option<PathBuf> {
+    let mut dialogo = rfd::FileDialog::new()
+        .set_title("Importar dados da Bíblia Sagrada")
+        .add_filter("Exportação da Bíblia Sagrada (JSON)", &["json"]);
+    if let Some(pasta) = pasta_padrao_dialogos() {
+        dialogo = dialogo.set_directory(pasta);
+    }
+    dialogo.pick_file()
+}
+
+/// Texto falado do capítulo (#154): título + versículos numerados (função pura).
+pub(crate) fn texto_para_leitura(
+    nome_livro: &str,
+    capitulo: i32,
+    versiculos: &[crate::data::models::Versiculo],
+) -> String {
+    let mut texto = format!("{nome_livro}, capítulo {capitulo}. ");
+    for versiculo in versiculos {
+        texto.push_str(&format!(
+            "Versículo {}: {}. ",
+            versiculo.numero, versiculo.texto
+        ));
+    }
+    texto
+}
+
+/// Inicia a ferramenta de fala do sistema com `texto` via stdin/argumento (#154).
 ///
-/// #53: erros não são mascarados. Se nenhum diretório de documentos nem o
-/// diretório home puderem ser determinados, devolvemos `BibliaError::Outro`
-/// em vez de `unwrap_or_default()` (que produziria um caminho vazio e gravaria
-/// silenciosamente no diretório atual).
-fn caminho_exportacao() -> Result<PathBuf, BibliaError> {
-    let base = dirs::document_dir().or_else(dirs::home_dir).ok_or_else(|| {
-        BibliaError::Outro(
-            "não foi possível determinar o diretório de documentos nem o home;              defina HOME/USERPROFILE ou XDG_DOCUMENTS_DIR"
-                .to_owned(),
-        )
-    })?;
-    Ok(base.join("biblia-sagrada-export.json"))
+/// Linux: `espeak-ng`/`espeak` (primeira que existir). macOS: `say`.
+/// Windows: SAPI via PowerShell. Sem nenhuma, devolve o erro do spawn para a
+/// UI avisar — nunca trava nem derruba o app.
+fn iniciar_fala(texto: &str) -> std::io::Result<std::process::Child> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("say").arg(texto).stdin(Stdio::null()).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut filho = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$t=[Console]::In.ReadToEnd(); Add-Type -AssemblyName System.Speech; \
+                 (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($t)",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        if let Some(mut entrada) = filho.stdin.take() {
+            if let Err(erro) = entrada.write_all(texto.as_bytes()) {
+                let _ = filho.kill();
+                return Err(erro);
+            }
+        }
+        return Ok(filho);
+    }
+    #[allow(unreachable_code)]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let mut ultimo_erro: Option<std::io::Error> = None;
+        for programa in ["espeak-ng", "espeak"] {
+            match Command::new(programa)
+                .arg("--stdin")
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                Ok(mut filho) => {
+                    if let Some(mut entrada) = filho.stdin.take() {
+                        if let Err(erro) = entrada.write_all(texto.as_bytes()) {
+                            ultimo_erro = Some(erro);
+                            let _ = filho.kill();
+                            continue;
+                        }
+                    }
+                    return Ok(filho);
+                }
+                Err(erro) => ultimo_erro = Some(erro),
+            }
+        }
+        Err(ultimo_erro.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "nenhuma ferramenta de fala encontrada (instale espeak-ng)",
+            )
+        }))
+    }
 }
 
 /// Mensagem acionável para o overlay de falha de abertura do banco (#19).
@@ -196,95 +301,6 @@ pub struct EditorAnotacao {
     pub conteudo: String,
 }
 
-/// Estado de sessão persistido entre execuções (#55).
-///
-/// Salvo em `eframe::App::save` (via `eframe::Storage`) e, para funcionar sem a
-/// feature `persistence` do eframe, também em um JSON próprio. Lido no startup.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct SessaoSalva {
-    #[serde(default)]
-    pub pagina: Pagina,
-    #[serde(default)]
-    pub versiculo_sel: Option<i32>,
-    /// Rolagem `[x, y]` da área central (#18/#55).
-    #[serde(default)]
-    pub rolagem: [f32; 2],
-    /// Barra lateral recolhida (#42/#55).
-    #[serde(default)]
-    pub sidebar_recolhida: bool,
-}
-
-impl Default for SessaoSalva {
-    fn default() -> Self {
-        Self {
-            pagina: Pagina::Inicio,
-            versiculo_sel: None,
-            rolagem: [0.0, 0.0],
-            sidebar_recolhida: false,
-        }
-    }
-}
-
-/// Chave de `eframe::Storage` para a sessão (#55).
-pub const SESSAO_KEY: &str = "biblia-sagrada.sessao";
-
-/// Caminho do JSON próprio de sessão (fallback sem feature `persistence`).
-fn caminho_sessao() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("biblia-sagrada").join("sessao-55.json"))
-}
-
-/// `eframe::Storage` em arquivo JSON, usado no `on_exit` quando o eframe não
-/// provê armazenamento (feature `persistence` desligada).
-struct ArquivoStorage {
-    caminho: Option<PathBuf>,
-    dados: std::collections::BTreeMap<String, String>,
-}
-
-impl ArquivoStorage {
-    fn carregar(caminho: Option<PathBuf>) -> Self {
-        let dados = caminho
-            .as_ref()
-            .and_then(|c| std::fs::read_to_string(c).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        Self { caminho, dados }
-    }
-}
-
-impl eframe::Storage for ArquivoStorage {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.dados.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.dados.insert(key.to_owned(), value);
-    }
-    fn flush(&mut self) {
-        if let Some(caminho) = &self.caminho {
-            if let Some(pai) = caminho.parent() {
-                let _ = std::fs::create_dir_all(pai);
-            }
-            if let Ok(json) = serde_json::to_string_pretty(&self.dados) {
-                let _ = std::fs::write(caminho, json);
-            }
-        }
-    }
-}
-
-/// Lê a sessão salva (chave `SESSAO_KEY`) de qualquer `eframe::Storage`.
-fn ler_sessao(storage: &dyn eframe::Storage) -> Option<SessaoSalva> {
-    storage
-        .get_string(SESSAO_KEY)
-        .and_then(|s| serde_json::from_str(&s).ok())
-}
-
-/// Sessão a restaurar no startup (#55): eframe storage (feature `persistence`)
-/// ou, como fallback, o JSON próprio gravado em `on_exit`.
-fn sessao_restaurada(cc: &eframe::CreationContext<'_>) -> Option<SessaoSalva> {
-    cc.storage
-        .and_then(ler_sessao)
-        .or_else(|| ler_sessao(&ArquivoStorage::carregar(caminho_sessao())))
-}
-
 /// Cache do versículo do dia (#127): `(versão dos dados, dia ISO, valor)`.
 type CacheVersiculoDia = Option<(
     u64,
@@ -306,7 +322,7 @@ pub struct BibliaApp {
     pub versiculos: Vec<crate::data::models::Versiculo>,
     /// Capítulo aberto marcado como lido (#90); sincroniza com os planos.
     pub capitulo_lido: bool,
-    pub favoritos_ids: Vec<i64>,
+    pub favoritos_ids: std::collections::HashSet<i64>,
     /// Marcadores por trecho do capítulo atual (#108).
     pub marcadores_trecho: Vec<crate::data::models::MarcadorTrecho>,
     pub busca_termo: String,
@@ -397,6 +413,22 @@ pub struct BibliaApp {
     pub confirmar_fecho: bool,
     /// Usuário já confirmou o descarte do rascunho ao fechar (#141).
     pub fecho_confirmado: bool,
+    /// Cores dos favoritos por versículo (#148): lookup O(1) no leitor, sem
+    /// varrer a lista de favoritos a cada versículo/frame.
+    pub cores_favoritos: std::collections::HashMap<i64, egui::Color32>,
+    /// Título atual da janela (#151) — último enviado ao viewport.
+    titulo_janela: String,
+    /// Última checagem agendada de notificações (#153).
+    ultima_checagem_notificacoes: Instant,
+    /// Último dia (ISO) em que cada aviso agendado já disparou (#153).
+    notificado_versiculo_dia: Option<String>,
+    notificado_plano_dia: Option<String>,
+    /// Segundos de Bíblia acumulados ainda não gravados (#155).
+    tempo_leitura_pendente: u64,
+    /// Último tick do relógio de leitura (#155).
+    ultimo_tick_leitura: Instant,
+    /// Processo de TTS em execução (#154); `None` = nada falando.
+    fala_processo: Option<std::process::Child>,
     ctx: egui::Context,
 }
 
@@ -484,7 +516,7 @@ impl BibliaApp {
             versiculo_sel: None,
             versiculos: Vec::new(),
             capitulo_lido: false,
-            favoritos_ids: Vec::new(),
+            favoritos_ids: std::collections::HashSet::new(),
             marcadores_trecho: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
@@ -542,6 +574,14 @@ impl BibliaApp {
             importacao_pendente: None,
             confirmar_fecho: false,
             fecho_confirmado: false,
+            cores_favoritos: std::collections::HashMap::new(),
+            titulo_janela: String::new(),
+            ultima_checagem_notificacoes: Instant::now(),
+            notificado_versiculo_dia: None,
+            notificado_plano_dia: None,
+            tempo_leitura_pendente: 0,
+            ultimo_tick_leitura: Instant::now(),
+            fala_processo: None,
             ctx: cc.egui_ctx.clone(),
         };
 
@@ -651,6 +691,13 @@ impl BibliaApp {
             }
         };
         let (versiculo, nome) = versiculo_dia;
+        // #153: no máximo um aviso do versículo do dia por data (startup +
+        // checagens horárias não repetem).
+        let hoje = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if self.notificado_versiculo_dia.as_deref() == Some(hoje.as_str()) {
+            return;
+        }
+        self.notificado_versiculo_dia = Some(hoje);
         let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
         let trecho = util::truncar(&versiculo.texto, 90);
         self.set_status(format!("Versículo do dia: {} — {}", referencia, trecho));
@@ -986,7 +1033,8 @@ impl BibliaApp {
         } else {
             "false"
         };
-        self.salvar_configuracao("sidebar_recolhida", valor); // `set_configuracao` tratado (#53)
+        self.salvar_configuracao(crate::data::models::chaves_config::SIDEBAR_RECOLHIDA, valor);
+        // `set_configuracao` tratado (#53)
     }
 
     /// Modo leitura: sem barra lateral nem barra de menus (#42).
@@ -1089,6 +1137,8 @@ impl BibliaApp {
         // Capítulo novo: fecha o painel de referências cruzadas (#57).
         self.referencias_cruzadas_versiculo = None;
         self.referencias_cruzadas.clear();
+        // #154: trocar de capítulo interrompe a leitura em voz em andamento.
+        self.parar_fala();
         // `registrar_historico` não é `let _ = Result` (#53): propagamos.
         self.db.registrar_historico(livro.id, self.capitulo)?;
         // #127: o histórico mudou; as telas leem do cache na próxima vez.
@@ -1227,7 +1277,10 @@ impl BibliaApp {
         self.busca_limite = limite.min(LIMITE_BUSCA_MAXIMO);
         self.busca_pagina = 1;
         // #96: persiste para a próxima sessão.
-        self.salvar_configuracao("busca_limite", &self.busca_limite.to_string());
+        self.salvar_configuracao(
+            crate::data::models::chaves_config::BUSCA_LIMITE,
+            &self.busca_limite.to_string(),
+        );
         self.executar_busca();
     }
 
@@ -1245,6 +1298,17 @@ impl BibliaApp {
         self.anotacoes = anotacoes;
         self.ui.tags_disponiveis = tags;
         self.favoritos_ids = self.favoritos.iter().map(|f| f.versiculo_id).collect();
+        // #148: mapa versículo→cor para o leitor não varrer favoritos por frame.
+        self.cores_favoritos = self
+            .favoritos
+            .iter()
+            .filter_map(|f| {
+                f.cor
+                    .as_deref()
+                    .and_then(theme::cor_marcador)
+                    .map(|cor| (f.versiculo_id, cor))
+            })
+            .collect();
         // #127: coleções novas => leituras cacheadas das telas ficam velhas.
         self.invalidar_cache_dados();
         Ok(())
@@ -1400,6 +1464,194 @@ impl BibliaApp {
         }
     }
 
+    // ---- Título dinâmico (#151), arquivos soltos (#152), agendamento (#153/#155) ----
+
+    /// Título da janela para a página/posição atual (#151).
+    pub fn titulo_janela_atual(&self) -> String {
+        match self.pagina {
+            Pagina::Inicio => "Bíblia Sagrada — Início".to_string(),
+            Pagina::Biblia => match self.livro_atual() {
+                Some(livro) => format!("{} {} — Bíblia Sagrada", livro.nome, self.capitulo),
+                None => "Bíblia Sagrada".to_string(),
+            },
+            Pagina::Busca => "Buscar — Bíblia Sagrada".to_string(),
+            Pagina::Favoritos => "Favoritos — Bíblia Sagrada".to_string(),
+            Pagina::Anotacoes => "Anotações — Bíblia Sagrada".to_string(),
+            Pagina::Configuracoes => "Configurações — Bíblia Sagrada".to_string(),
+            Pagina::Historico => "Histórico — Bíblia Sagrada".to_string(),
+            Pagina::VersiculoDia => "Versículo do dia — Bíblia Sagrada".to_string(),
+            Pagina::Planos => "Planos de leitura — Bíblia Sagrada".to_string(),
+        }
+    }
+
+    /// Envia o título ao viewport só quando ele muda (#151).
+    fn atualizar_titulo_janela(&mut self, ctx: &egui::Context) {
+        let titulo = self.titulo_janela_atual();
+        if titulo != self.titulo_janela {
+            self.titulo_janela = titulo.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(titulo));
+        }
+    }
+
+    /// Arquivos soltos na janela (#152): o primeiro `.json` vira importação
+    /// pendente (confirmação + backup do #121); nunca importa direto.
+    pub fn receber_arquivos_soltos(&mut self, caminhos: &[PathBuf]) {
+        match caminhos.iter().find(|c| {
+            c.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        }) {
+            Some(caminho) => {
+                self.importacao_pendente = Some(caminho.clone());
+                self.set_status(
+                    "Arquivo recebido para importação. Confirme na janela para substituir os dados.",
+                );
+            }
+            None => {
+                self.set_status("Solte um arquivo de exportação .json para importar.");
+            }
+        }
+    }
+
+    /// Grava o tempo de leitura acumulado no banco (#155); em erro, mantém o
+    /// acumulado para tentar de novo no próximo flush.
+    pub fn despejar_tempo_leitura(&mut self) {
+        if self.tempo_leitura_pendente == 0 {
+            return;
+        }
+        match self.db.registrar_tempo_leitura(self.tempo_leitura_pendente) {
+            Ok(()) => {
+                self.tempo_leitura_pendente = 0;
+                // O card da Início lê do cache (#155): gravar invalida a leitura.
+                self.invalidar_cache_dados();
+            }
+            Err(erro) => self.avisar_falha_dados("registrar o tempo de leitura", &erro),
+        }
+    }
+
+    /// Tick por frame: tempo de leitura (#155) e notificações agendadas (#153).
+    fn ticar_leitura_e_notificacoes(&mut self) {
+        // #155: conta o tempo com a Bíblia aberta, com teto de 60s por tick
+        // (app suspenso/oculto não infla o total).
+        let agora = Instant::now();
+        let delta = agora
+            .duration_since(self.ultimo_tick_leitura)
+            .as_secs()
+            .min(60);
+        self.ultimo_tick_leitura = agora;
+        if self.pagina == Pagina::Biblia && self.progresso_importacao.is_none() && delta > 0 {
+            self.tempo_leitura_pendente += delta;
+            if self.tempo_leitura_pendente >= 60 {
+                self.despejar_tempo_leitura();
+            }
+        }
+        // #153: de hora em hora, reavalia os avisos (deduplicados por dia).
+        if self.ultima_checagem_notificacoes.elapsed() >= Duration::from_secs(3600) {
+            self.ultima_checagem_notificacoes = Instant::now();
+            if let Ok(cfg) = self.dados_em_cache("configuracoes", |db| db.configuracoes()) {
+                if cfg.notificacao_versiculo_dia {
+                    self.notificar_versiculo_dia();
+                }
+                if cfg.notificacao_plano {
+                    self.notificar_plano_do_dia();
+                }
+            }
+        }
+    }
+
+    // ---- Leitura em voz alta (TTS, #154) ----
+
+    /// Fala o capítulo atual em voz alta (ferramenta de fala do sistema).
+    pub fn ouvir_capitulo(&mut self) {
+        let Some(livro) = self.livro_atual().cloned() else {
+            self.set_status("Nenhum capítulo aberto para ouvir.");
+            return;
+        };
+        if self.versiculos.is_empty() {
+            self.set_status("Nenhum capítulo carregado para ouvir.");
+            return;
+        }
+        let texto = texto_para_leitura(&livro.nome, self.capitulo, &self.versiculos);
+        self.falar_texto(&texto);
+    }
+
+    /// Inicia a fala de `texto`; sem ferramenta disponível, avisa sem travar.
+    pub fn falar_texto(&mut self, texto: &str) {
+        self.parar_fala();
+        match iniciar_fala(texto) {
+            Ok(filho) => {
+                self.fala_processo = Some(filho);
+                self.set_status("Lendo em voz alta…");
+            }
+            Err(erro) => self.set_status(format!(
+                "Não foi possível iniciar a leitura em voz alta: {erro}"
+            )),
+        }
+    }
+
+    /// Interrompe a fala em curso, se houver.
+    pub fn parar_fala(&mut self) {
+        if let Some(mut filho) = self.fala_processo.take() {
+            if let Err(erro) = filho.kill() {
+                eprintln!("Bíblia Sagrada: ao interromper a leitura em voz: {erro}");
+            }
+            if let Err(erro) = filho.wait() {
+                eprintln!("Bíblia Sagrada: ao aguardar a leitura em voz: {erro}");
+            }
+        }
+    }
+
+    /// Há fala em andamento?
+    pub fn falando(&self) -> bool {
+        self.fala_processo.is_some()
+    }
+
+    /// Alterna ouvir/parar (botão do leitor, #154).
+    pub fn alternar_fala(&mut self) {
+        if self.falando() {
+            self.parar_fala();
+            self.set_status("Leitura em voz alta interrompida.");
+        } else {
+            self.ouvir_capitulo();
+        }
+    }
+
+    /// Limpa o processo quando a fala termina sozinha (#154).
+    fn atualizar_fala(&mut self) {
+        let terminou = match self.fala_processo.as_mut() {
+            Some(filho) => filho.try_wait().is_ok_and(|s| s.is_some()),
+            None => false,
+        };
+        if terminou {
+            self.fala_processo = None;
+        }
+    }
+
+    // ---- Restaurar backup (#146) ----
+
+    /// Restaura o banco de um backup escolhido: valida, (o serviço faz o
+    /// backup do estado atual), restaura e recarrega tudo.
+    pub fn restaura_backup(&mut self, backup: &std::path::Path) {
+        match self.db.restaurar_de_backup(backup) {
+            Ok(()) => {
+                match self.db.livros() {
+                    Ok(livros) => {
+                        self.livros = livros;
+                        if self.livro_idx >= self.livros.len() {
+                            self.livro_idx = 0;
+                        }
+                    }
+                    Err(erro) => self.avisar_falha_dados("recarregar os livros", &erro),
+                }
+                self.recarregar_configuracoes();
+                self.recarregar_colecoes_avisando();
+                self.carregar_capitulo_avisando();
+                self.invalidar_cache_dados();
+                self.set_status("Backup restaurado com sucesso.");
+            }
+            Err(erro) => self.avisar_falha_dados("restaurar o backup", &erro),
+        }
+    }
+
     /// Salva o trecho configurado no painel do leitor (#108).
     pub fn salvar_marcador_trecho_atual(&mut self) {
         let Some(livro) = self.livro_atual().cloned() else {
@@ -1466,6 +1718,19 @@ impl BibliaApp {
         match self.db.favoritos() {
             Ok(favoritos) => {
                 self.favoritos_ids = favoritos.iter().map(|f| f.versiculo_id).collect();
+                // #148: mantém o mapa de cores em sincronia com o toggle.
+                if let Some(v) = favoritos.iter().find(|f| f.versiculo_id == versiculo_id) {
+                    match v.cor.as_deref().and_then(theme::cor_marcador) {
+                        Some(cor) => {
+                            self.cores_favoritos.insert(versiculo_id, cor);
+                        }
+                        None => {
+                            self.cores_favoritos.remove(&versiculo_id);
+                        }
+                    }
+                } else {
+                    self.cores_favoritos.remove(&versiculo_id);
+                }
             }
             Err(erro) => self.avisar_falha_dados("recarregar os favoritos", &erro),
         }
@@ -1717,8 +1982,14 @@ impl BibliaApp {
         }
         self.atalho_proximo_capitulo = prox;
         self.atalho_capitulo_anterior = ant;
-        self.salvar_configuracao("atalho_proximo_capitulo", prox.name());
-        self.salvar_configuracao("atalho_capitulo_anterior", ant.name());
+        self.salvar_configuracao(
+            crate::data::models::chaves_config::ATALHO_PROXIMO_CAPITULO,
+            prox.name(),
+        );
+        self.salvar_configuracao(
+            crate::data::models::chaves_config::ATALHO_CAPITULO_ANTERIOR,
+            ant.name(),
+        );
         self.set_status("Atalhos de leitura atualizados");
         Ok(())
     }
@@ -1942,6 +2213,12 @@ impl BibliaApp {
         if avisos.is_empty() {
             return;
         }
+        // #153: no máximo um aviso de plano por data.
+        let hoje = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if self.notificado_plano_dia.as_deref() == Some(hoje.as_str()) {
+            return;
+        }
+        self.notificado_plano_dia = Some(hoje);
         let texto = avisos.join("\n");
         self.set_status(format!("Plano de leitura: {}", avisos.join(" · ")));
         if let Err(erro) = notificar_sistema("Plano de leitura", &texto) {
@@ -1963,7 +2240,10 @@ impl BibliaApp {
             }
         };
         let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
-        let pasta = std::env::temp_dir().join("biblia-sagrada-cards");
+        // #145/#156: pasta persistente do usuário (Imagens), nunca temp_dir.
+        let pasta = dirs::picture_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("biblia-sagrada-cards");
         if let Err(erro) = std::fs::create_dir_all(&pasta) {
             self.set_status(format!("Não foi possível criar a pasta do card: {erro}"));
             return None;
@@ -1978,9 +2258,58 @@ impl BibliaApp {
         }
     }
 
+    /// Gera o card do versículo do dia no formato pedido (#156), sem abrir.
+    pub fn gerar_card_versiculo_dia_formato(
+        &mut self,
+        formato: crate::data::card::FormatoCard,
+    ) -> Option<PathBuf> {
+        let (versiculo, nome) = match self.versiculo_do_dia() {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                self.set_status("Não há versículo do dia disponível.");
+                return None;
+            }
+            Err(erro) => {
+                self.avisar_falha_dados("obter o versículo do dia", &erro);
+                return None;
+            }
+        };
+        let referencia = util::referencia(&nome, versiculo.capitulo, versiculo.numero);
+        let pasta = dirs::picture_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("biblia-sagrada-cards");
+        if let Err(erro) = std::fs::create_dir_all(&pasta) {
+            self.set_status(format!("Não foi possível criar a pasta do card: {erro}"));
+            return None;
+        }
+        let caminho = pasta.join(format!("versiculo-do-dia-{}.png", formato.slug()));
+        let (largura, altura) = formato.dimensoes();
+        match crate::data::card::gerar_card_tamanho(
+            &versiculo.texto,
+            &referencia,
+            &caminho,
+            largura,
+            altura,
+        ) {
+            Ok(_) => Some(caminho),
+            Err(erro) => {
+                self.avisar_falha_dados("gerar o card do versículo do dia", &erro);
+                None
+            }
+        }
+    }
+
     /// Gera o card PNG do versículo do dia e abre no aplicativo padrão (#106).
     pub fn exportar_versiculo_dia_imagem(&mut self) {
-        let Some(caminho) = self.gerar_card_versiculo_dia() else {
+        self.exportar_versiculo_dia_imagem_formato(crate::data::card::FormatoCard::Quadrado);
+    }
+
+    /// Como [`Self::exportar_versiculo_dia_imagem`], no formato pedido (#156).
+    pub fn exportar_versiculo_dia_imagem_formato(
+        &mut self,
+        formato: crate::data::card::FormatoCard,
+    ) {
+        let Some(caminho) = self.gerar_card_versiculo_dia_formato(formato) else {
             return;
         };
         let destino = caminho.to_string_lossy().to_string();
@@ -2287,18 +2616,20 @@ impl BibliaApp {
     /// `prefers-reduced-motion` (#61).
     pub fn set_reduce_motion(&mut self, ativo: bool) {
         self.reduce_motion = ativo;
-        let _ = self
-            .db
-            .set_configuracao("reduce_motion", &ativo.to_string());
+        let _ = self.db.set_configuracao(
+            crate::data::models::chaves_config::REDUCE_MOTION,
+            &ativo.to_string(),
+        );
         self.reapply_theme();
     }
 
     /// Ajusta escala global (zoom); truncado a [0.5, 3.0]; persistido.
     pub fn set_escala_global(&mut self, fator: f32) {
         self.escala_global = fator.clamp(0.5, 3.0);
-        let _ = self
-            .db
-            .set_configuracao("escala_global", &format!("{}", self.escala_global));
+        let _ = self.db.set_configuracao(
+            crate::data::models::chaves_config::ESCALA_GLOBAL,
+            &format!("{}", self.escala_global),
+        );
         self.aplicar_escala();
         self.reapply_theme();
     }
@@ -2331,7 +2662,7 @@ impl BibliaApp {
             Tema::AltoContraste => "alto_contraste",
             Tema::Vidro => "vidro",
         };
-        self.salvar_configuracao("tema", valor); // `set_configuracao` tratado (#53)
+        self.salvar_configuracao(crate::data::models::chaves_config::TEMA, valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
@@ -2343,7 +2674,7 @@ impl BibliaApp {
             TamanhoFonte::Grande => "grande",
             TamanhoFonte::ExtraGrande => "extra_grande",
         };
-        self.salvar_configuracao("tamanho_fonte", valor); // `set_configuracao` tratado (#53)
+        self.salvar_configuracao(crate::data::models::chaves_config::TAMANHO_FONTE, valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
@@ -2378,14 +2709,17 @@ impl BibliaApp {
             FamiliaFonte::Sans => "sans",
             FamiliaFonte::Mono => "mono",
         };
-        self.salvar_configuracao("familia_fonte", valor); // `set_configuracao` tratado (#53)
+        self.salvar_configuracao(crate::data::models::chaves_config::FAMILIA_FONTE, valor); // `set_configuracao` tratado (#53)
         self.reapply_theme();
     }
 
     pub fn set_numeros(&mut self, mostrar: bool) {
         self.mostrar_numeros = mostrar;
         // `set_configuracao` não é `let _ = Result` (#53): falha é exibida.
-        self.salvar_configuracao("mostrar_numeros", if mostrar { "true" } else { "false" });
+        self.salvar_configuracao(
+            crate::data::models::chaves_config::MOSTRAR_NUMEROS,
+            if mostrar { "true" } else { "false" },
+        );
     }
 
     /// Polling de ~2 s do tema do SO, somente quando `Sistema` está selecionado.
@@ -2533,22 +2867,23 @@ impl BibliaApp {
                     self.set_status("Selecione um versículo para compartilhar.");
                 }
             }
-            "exportar" => match caminho_exportacao() {
-                Ok(caminho) => match self.db.exportar(&caminho) {
+            // #147: destino escolhido no diálogo nativo (nada sobrescrito às cegas).
+            "exportar" => match dialogo_salvar_exportacao("json", "JSON") {
+                Some(caminho) => match self.db.exportar(&caminho) {
                     Ok(()) => self.set_status(format!("Exportado para {}", caminho.display())),
                     Err(erro) => self.set_status(format!(
-                        "Não foi possível exportar. Verifique a pasta de documentos. ({erro})"
+                        "Não foi possível exportar para {}. ({erro})",
+                        caminho.display()
                     )),
                 },
-                Err(erro) => self.set_status(format!("Não foi possível exportar. ({erro})")),
+                None => self.set_status("Exportação cancelada."),
             },
-            // #121: importar substitui tudo — pede confirmação (com backup
-            // prévio) em vez de executar no clique.
-            "importar" => match caminho_exportacao() {
-                Ok(caminho) => {
+            // #121/#147: escolher o arquivo e confirmar (backup prévio antes).
+            "importar" => match dialogo_abrir_importacao() {
+                Some(caminho) => {
                     self.importacao_pendente = Some(caminho);
                 }
-                Err(erro) => self.set_status(format!("Não foi possível importar. ({erro})")),
+                None => self.set_status("Importação cancelada."),
             },
             "sair" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "copiar" => {
@@ -2597,29 +2932,27 @@ impl BibliaApp {
                         ui.close_menu();
                     }
                     if ui.button("Exportar…").clicked() {
-                        match caminho_exportacao() {
-                            Ok(caminho) => match self.db.exportar(&caminho) {
-                                Ok(()) => self
-                                    .set_status(format!("Exportado para {}", caminho.display())),
+                        match dialogo_salvar_exportacao("json", "JSON") {
+                            Some(caminho) => match self.db.exportar(&caminho) {
+                                Ok(()) => {
+                                    self.set_status(format!("Exportado para {}", caminho.display()))
+                                }
                                 Err(erro) => self.set_status(format!(
-                                    "Não foi possível exportar. Verifique a pasta de documentos. ({erro})"
+                                    "Não foi possível exportar para {}. ({erro})",
+                                    caminho.display()
                                 )),
                             },
-                            Err(erro) => {
-                                self.set_status(format!("Não foi possível exportar. ({erro})"))
-                            }
+                            None => self.set_status("Exportação cancelada."),
                         }
                         ui.close_menu();
                     }
                     if ui.button("Importar…").clicked() {
-                        // #121: confirmação + backup prévio antes de substituir.
-                        match caminho_exportacao() {
-                            Ok(caminho) => {
+                        // #121/#147: escolher o arquivo e confirmar (backup prévio).
+                        match dialogo_abrir_importacao() {
+                            Some(caminho) => {
                                 self.importacao_pendente = Some(caminho);
                             }
-                            Err(erro) => self.set_status(format!(
-                                "Não foi possível importar. ({erro})"
-                            )),
+                            None => self.set_status("Importação cancelada."),
                         }
                         ui.close_menu();
                     }
@@ -2947,7 +3280,7 @@ impl BibliaApp {
             versiculo_sel: None,
             versiculos: Vec::new(),
             capitulo_lido: false,
-            favoritos_ids: Vec::new(),
+            favoritos_ids: std::collections::HashSet::new(),
             marcadores_trecho: Vec::new(),
             busca_termo: String::new(),
             busca_resultados: Vec::new(),
@@ -3004,6 +3337,14 @@ impl BibliaApp {
             importacao_pendente: None,
             confirmar_fecho: false,
             fecho_confirmado: false,
+            cores_favoritos: std::collections::HashMap::new(),
+            titulo_janela: String::new(),
+            ultima_checagem_notificacoes: Instant::now(),
+            notificado_versiculo_dia: None,
+            notificado_plano_dia: None,
+            tempo_leitura_pendente: 0,
+            ultimo_tick_leitura: Instant::now(),
+            fala_processo: None,
             ctx: ctx.clone(),
         };
         app.livros = app
@@ -3061,6 +3402,21 @@ impl eframe::App for BibliaApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmar_fecho = true;
+        }
+        // Rodada 2 (#151/#152/#153/#154/#155): título dinâmico, arquivos
+        // soltos, tempo de leitura + notificações agendadas, fim do TTS.
+        self.atualizar_titulo_janela(ctx);
+        self.atualizar_fala();
+        self.ticar_leitura_e_notificacoes();
+        let soltos: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !soltos.is_empty() {
+            self.receber_arquivos_soltos(&soltos);
         }
         self.atualizar_tema_sistema();
         // #41: um passo por frame; os atalhos ficam suspensos durante a
@@ -3168,6 +3524,9 @@ impl eframe::App for BibliaApp {
     /// Shutdown (#55/#63): grava a sessão, desfaz registros globais, drena a
     /// fila `muda`, limpa `ScrollArea`s e remove PDFs temporários.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // #154/#155: encerra a fala e grava o tempo de leitura pendente.
+        self.parar_fala();
+        self.despejar_tempo_leitura();
         // #123: com a feature `persistence` o eframe também chama `save` no
         // RON de `persistence_path`; aqui mantemos o JSON próprio da sessão.
         let mut storage = ArquivoStorage::carregar(caminho_sessao());

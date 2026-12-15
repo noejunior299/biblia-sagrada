@@ -1,5 +1,6 @@
 mod a11y;
 mod app;
+mod app_sessao;
 // A camada de dados é a API pública do contrato de migração
 // (docs/rust-api-contract.md): modelos, campos e variantes fazem parte do
 // contrato mesmo quando a UI ainda não consome tudo. O allow fica escopado

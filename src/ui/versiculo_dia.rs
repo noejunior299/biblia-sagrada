@@ -6,6 +6,7 @@
 use eframe::egui;
 
 use crate::app::BibliaApp;
+use crate::data::card::FormatoCard;
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -67,7 +68,32 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .color(p.gold),
             );
 
-            ui.add_space(18.0);
+            ui.add_space(14.0);
+            // #156: formato da imagem compartilhável (quadrado/story/paisagem).
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("Formato da imagem")
+                        .size(12.0)
+                        .color(p.ink_soft),
+                );
+                egui::ComboBox::from_id_salt("versiculo-dia-formato")
+                    .selected_text(app.ui.formato_card.rotulo())
+                    .show_ui(ui, |ui| {
+                        for formato in [
+                            FormatoCard::Quadrado,
+                            FormatoCard::Story,
+                            FormatoCard::Paisagem,
+                        ] {
+                            ui.selectable_value(
+                                &mut app.ui.formato_card,
+                                formato,
+                                formato.rotulo(),
+                            );
+                        }
+                    });
+            });
+
+            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 let min = egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO);
                 if theme::botao_primario(ui, "Ler capítulo completo", &p).clicked() {
@@ -84,7 +110,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .add(egui::Button::new("Compartilhar como imagem").min_size(min))
                     .clicked()
                 {
-                    app.exportar_versiculo_dia_imagem();
+                    app.exportar_versiculo_dia_imagem_formato(app.ui.formato_card);
                 }
                 let fav = app.favoritos_ids.contains(&versiculo.id);
                 let rotulo = if fav { "Remover favorito" } else { "Favoritar" };
