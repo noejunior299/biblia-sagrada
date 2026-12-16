@@ -67,8 +67,8 @@ struct FalhaInicial {
 }
 
 impl eframe::App for FalhaInicial {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
                 ui.label(
@@ -81,7 +81,7 @@ impl eframe::App for FalhaInicial {
                 ui.label(&self.mensagem);
                 ui.add_space(22.0);
                 if ui.button("Sair").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
         });

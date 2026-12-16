@@ -1,8 +1,8 @@
 [package]
 name = "biblia-sagrada"
 version = "1.4.11"
-# #160: MSRV declarada (a mais restritiva das dependências é o rusqlite 0.44).
-rust-version = "1.89"
+# #160: MSRV alinhada à dependência mais restritiva (eframe/egui 0.38).
+rust-version = "1.95"
 edition = "2021"
 description = "Bíblia Sagrada King James em Português — aplicativo desktop offline em Rust"
 license = "MIT"
@@ -66,7 +66,7 @@ unsafe_code = "deny"
 all = "warn"
 
 [dev-dependencies]
-egui_kittest = { version = "0.31", features = ["eframe"] }
+egui_kittest = { version = "0.38", features = ["eframe"] }
 
 [package.metadata.rpm]
 package = "biblia-sagrada"

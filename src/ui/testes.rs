@@ -1,10 +1,10 @@
 //! Harness de UI (#28), sem dependência externa.
 //!
 //! Um `egui::Context` + `BibliaApp::novo_para_teste` (banco em memória) bastam
-//! para abrir e fechar frames reais: cada página é desenhada em um
-//! `CentralPanel` e o frame é terminado com `end_frame`. Se algum widget
-//! tentar acessar um recurso ausente ou violar uma asserção do egui, o teste
-//! falha. Interação por ponteiro/teclado (cliques reais) exigiria
+//! para executar frames reais com `Context::run_ui`: cada página é desenhada em
+//! um `CentralPanel`. Se algum widget tentar acessar um recurso ausente ou
+//! violar uma asserção do egui, o teste falha. Interação por ponteiro/teclado
+//! (cliques reais) exige
 //! `egui_kittest`; isso depende de dev-dependency, que não é deste módulo.
 
 use eframe::egui;
@@ -23,16 +23,18 @@ fn app_de_teste() -> (egui::Context, BibliaApp) {
 
 /// Um frame completo: início, desenho no CentralPanel e fim sem panics.
 fn desenhar(ctx: &egui::Context, app: &mut BibliaApp, desenho: Desenho) {
-    ctx.begin_pass(Default::default());
-    egui::CentralPanel::default().show(ctx, |ui| desenho(ui, app));
-    drop(ctx.end_pass()); // não `let _ = ...`; FullOutput não é Result
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| desenho(ui, app));
+    });
+    output.textures_delta.clear();
 }
 
 fn desenhar_overlays(ctx: &egui::Context, app: &mut BibliaApp) {
-    ctx.begin_pass(Default::default());
-    egui::CentralPanel::default().show(ctx, |_| {});
-    crate::ui::overlays::ui(ctx, app);
-    drop(ctx.end_pass()); // não `let _ = ...`; FullOutput não é Result
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |_| {});
+        crate::ui::overlays::ui(ctx, app);
+    });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn scroll_area_memoria_nao_cresce_indefinidamente() {
     // Estado de rolagem por capítulo; 1.189 capítulos + páginas.
     let base = ctx.data(|d| d.len());
     for cap in 1..=1189_i32 {
-        let id = egui::Id::new(format!("tela-biblia-1-{cap}"));
+        let id = egui::Id::unique(format!("tela-biblia-1-{cap}"));
         // Simula rolagem persistida sob esse id (como `ScrollArea` faz).
         ctx.data_mut(|d| d.insert_persisted(id, egui::containers::scroll_area::State::default()));
         // Nossa limpeza ao trocar de rolagem (#63).

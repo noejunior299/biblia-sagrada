@@ -66,6 +66,9 @@ impl eframe::Storage for ArquivoStorage {
     fn set_string(&mut self, key: &str, value: String) {
         self.dados.insert(key.to_owned(), value);
     }
+    fn remove_string(&mut self, key: &str) {
+        self.dados.remove(key);
+    }
     fn flush(&mut self) {
         if let Some(caminho) = &self.caminho {
             if let Some(pai) = caminho.parent() {

@@ -296,12 +296,13 @@ pub fn apply(
     visuals.hyperlink_color = p.gold;
     visuals.faint_bg_color = p.gold_wash;
     visuals.extreme_bg_color = p.surface; // fundo de TextEdit, nunca branco/azul
-    visuals.code_bg_color = p.gold_wash;
+    visuals.code.bg_color = p.gold_wash;
     visuals.selection.bg_fill = p.gold_wash;
     visuals.selection.stroke = Stroke::new(1.0_f32, p.gold);
     visuals.warn_fg_color = p.gold;
     visuals.error_fg_color = p.wine;
-    visuals.striped = false;
+    visuals.grid.striped = false;
+    visuals.table.striped = false;
 
     // Menus e popups (ComboBox) usam `window_fill`/`window_stroke` e
     // `menu_corner_radius`/`popup_shadow` do egui. Mantê-los na paleta evita
@@ -373,7 +374,11 @@ pub fn apply(
         egui::CornerRadius::same(6)
     };
 
-    let mut style = (*ctx.style()).clone();
+    let egui_theme = match tema {
+        Tema::Claro | Tema::AltoContraste => egui::Theme::Light,
+        Tema::Escuro | Tema::Sistema | Tema::Vidro => egui::Theme::Dark,
+    };
+    let mut style = (*ctx.style_of(egui_theme)).clone();
     style.visuals = visuals;
     style
         .text_styles
@@ -409,7 +414,8 @@ pub fn apply(
     style.spacing.combo_width = 160.0;
     style.spacing.menu_margin = egui::Margin::same(8);
     style.spacing.window_margin = egui::Margin::same(16);
-    ctx.set_style(std::sync::Arc::new(style));
+    ctx.set_style_of(egui_theme, std::sync::Arc::new(style));
+    ctx.set_theme(egui_theme);
     // #97: o zoom por teclado do egui conflita com `Ctrl+=/-/0` do texto;
     // a escala global continua no menu e nas Configurações.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);

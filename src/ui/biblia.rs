@@ -104,7 +104,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let tamanho = app.tamanho_fonte.px() + 2.0;
 
     // Coluna de leitura centralizada, com medida controlada.
-    let largura_total = ui.available_width().min(ui.ctx().screen_rect().width());
+    let largura_total = ui.available_width().min(ui.ctx().content_rect().width());
     let largura = largura_total.min(660.0);
     let recuo = ((largura_total - largura) / 2.0).max(0.0);
     let n_versiculos = app.versiculos.len();

@@ -359,7 +359,7 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
     let mut cancelar = false;
     let mut limpar = false;
 
-    let resposta = egui::containers::Modal::new(egui::Id::new("limpar-historico"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("limpar-historico"))
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(20, 16),
             fill: p.surface,
