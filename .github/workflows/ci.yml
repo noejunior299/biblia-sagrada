@@ -113,7 +113,7 @@ jobs:
         env:
           BIBLIA_DEMO_PAGES: "inicio biblia configuracoes"
         run: bash scripts/capture-screenshots.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: screenshots
           path: docs/screenshots/*.png
@@ -187,7 +187,7 @@ jobs:
         run: cargo install cargo-deb --version 3.8.0 --locked
       - name: cargo deb
         run: cargo deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: biblia-sagrada-deb
           path: target/debian/*.deb
@@ -211,7 +211,7 @@ jobs:
         run: cargo install cargo-rpm --version 0.8.0 --locked
       - name: cargo rpm build
         run: cargo rpm build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: biblia-sagrada-rpm
           path: |
@@ -245,7 +245,7 @@ jobs:
           VERSAO: ${{ env.VERSION }}
           SMOKE_TEST: "1"
         run: scripts/make-appimage.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: biblia-sagrada-appimage
@@ -274,7 +274,7 @@ jobs:
           Copy-Item -Path "target/release/biblia-sagrada.exe" -Destination $pkg
           Copy-Item -Path "assets/icon.ico","assets/icon-256.png","assets/biblia-sagrada.desktop","README.md","LICENSE" -Destination $pkg
           Compress-Archive -Path (Join-Path $pkg "*") -DestinationPath "$pkg.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: biblia-sagrada-windows
           path: target/package/*.zip
@@ -357,7 +357,7 @@ jobs:
             "target/package/biblia-sagrada-${VERSION}-macos.app.zip"
           hdiutil create -volname "Biblia Sagrada" -srcfolder "$APP" -ov \
             -format UDZO "target/package/biblia-sagrada-${VERSION}.dmg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: biblia-sagrada-macos
           path: |
@@ -405,7 +405,7 @@ jobs:
           flatpak build-bundle flatpak-repo \
             "biblia-sagrada-${VERSION}-x86_64.flatpak" \
             io.github.noejunior299.BibliaSagrada
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: biblia-sagrada-flatpak
           path: biblia-sagrada-*-x86_64.flatpak
