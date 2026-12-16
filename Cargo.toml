@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 # #123: `persistence` liga o `persist_window` (tamanho/posição via RON em
 # `persistence_path`); sem ela a flag era no-op silencioso.
-eframe = { version = "0.31", features = ["persistence"] }
+eframe = { version = "0.38", features = ["persistence"] }
 rusqlite = { version = "0.44", features = ["bundled", "backup", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
