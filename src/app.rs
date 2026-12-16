@@ -71,6 +71,17 @@ fn dialogo_abrir_importacao() -> Option<PathBuf> {
     dialogo.pick_file()
 }
 
+/// Diálogo "abrir" de pacote de tradução (#191): `None` = cancelado.
+pub(crate) fn dialogo_abrir_pacote_traducao() -> Option<PathBuf> {
+    let mut dialogo = rfd::FileDialog::new()
+        .set_title("Importar pacote de tradução")
+        .add_filter("Pacote de tradução (JSON)", &["json"]);
+    if let Some(pasta) = pasta_padrao_dialogos() {
+        dialogo = dialogo.set_directory(pasta);
+    }
+    dialogo.pick_file()
+}
+
 /// Texto falado do capítulo (#154): título + versículos numerados (função pura).
 pub(crate) fn texto_para_leitura(
     nome_livro: &str,
@@ -293,6 +304,57 @@ impl Pagina {
     }
 }
 
+/// Duração do destaque ao centralizar um versículo (#175).
+pub const DESTAQUE_VERSICULO_DURACAO: Duration = Duration::from_secs(3);
+
+/// `true` enquanto o destaque temporário (#175) deve ser desenhado.
+pub fn destaque_ainda_ativo(desde: Instant, agora: Instant) -> bool {
+    agora.duration_since(desde) < DESTAQUE_VERSICULO_DURACAO
+}
+
+/// Versículo alvo das setas ↑/↓ (#182).
+///
+/// Para frente: sem seleção → primeiro; com seleção → seguinte (para no
+/// último). Para trás: sem seleção → último; com seleção → anterior (para
+/// no primeiro). Seleção fora da lista cai para primeiro/último.
+pub fn proximo_versiculo_selecionado(
+    atual: Option<i32>,
+    numeros: &[i32],
+    para_frente: bool,
+) -> Option<i32> {
+    let primeiro = *numeros.first()?;
+    let ultimo = *numeros.last()?;
+    match atual {
+        None => Some(if para_frente { primeiro } else { ultimo }),
+        Some(n) => match numeros.iter().position(|x| *x == n) {
+            Some(i) if para_frente => Some(numeros[(i + 1).min(numeros.len() - 1)]),
+            Some(i) => Some(numeros[i.saturating_sub(1)]),
+            None => Some(if para_frente { primeiro } else { ultimo }),
+        },
+    }
+}
+
+/// Raio da janela de renderização do capítulo (#176): ±40 versículos.
+pub const JANELA_VERSICULOS_RAIO: usize = 40;
+
+/// Ajusta o início da janela renderizada (#176) para conter a seleção.
+pub fn janela_ajustada(inicio: usize, selecionado: Option<usize>, total: usize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let max_inicio = total - 1;
+    let mut ini = inicio.min(max_inicio);
+    if let Some(sel) = selecionado {
+        let diametro = 2 * JANELA_VERSICULOS_RAIO + 1;
+        if sel < ini {
+            ini = sel;
+        } else if sel >= ini + diametro {
+            ini = sel.saturating_sub(JANELA_VERSICULOS_RAIO);
+        }
+    }
+    ini.min(max_inicio)
+}
+
 #[derive(Debug, Clone)]
 pub struct EditorAnotacao {
     pub versiculo_id: i64,
@@ -368,6 +430,12 @@ pub struct BibliaApp {
     pub escala_global: f32,
     /// Rola até o versículo selecionado só uma vez após navegar; depois rolagem livre.
     pub scroll_pendente: bool,
+    /// Destaque temporário do versículo centralizado (#175): `(número, desde)`.
+    pub destaque_versiculo: Option<(i32, Instant)>,
+    /// Última página anunciada ao leitor de tela (#190); só anuncia na transição.
+    pub ultimo_anuncio_pagina: Option<Pagina>,
+    /// Último capítulo anunciado (#190): `(livro_id, capítulo)`.
+    pub ultimo_anuncio_capitulo: Option<(i64, i32)>,
     /// `Ctrl+K` pede ao campo de busca que assuma o foco (#21).
     pub foco_busca: bool,
     /// Barra lateral recolhida pelo usuário (#42).
@@ -549,6 +617,9 @@ impl BibliaApp {
             reduce_motion: cfg.reduce_motion || detectar_reduce_motion_sistema(),
             escala_global: cfg.escala_global.clamp(0.5, 3.0),
             scroll_pendente: false,
+            destaque_versiculo: None,
+            ultimo_anuncio_pagina: None,
+            ultimo_anuncio_capitulo: None,
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.
@@ -1062,7 +1133,15 @@ impl BibliaApp {
     }
 
     pub fn navegar(&mut self, pagina: Pagina) {
+        // #190: anuncia a página ao leitor de tela só na transição (nunca a
+        // cada frame nem em navegações repetidas para a mesma página).
+        let mudou = self.pagina != pagina;
         self.pagina = pagina;
+        if mudou && self.ultimo_anuncio_pagina != Some(pagina) {
+            self.ultimo_anuncio_pagina = Some(pagina);
+            let nome = crate::i18n::nome_pagina(pagina);
+            crate::a11y::announce(&self.ctx, nome);
+        }
         if pagina != Pagina::Busca {
             self.foco_busca = false;
         }
@@ -1143,6 +1222,17 @@ impl BibliaApp {
         self.db.registrar_historico(livro.id, self.capitulo)?;
         // #127: o histórico mudou; as telas leem do cache na próxima vez.
         self.invalidar_cache_dados();
+        // #190/#175: capítulo novo anuncia "Livro C, N versículos" uma única
+        // vez e limpa o destaque temporário do capítulo anterior.
+        let chave = (livro.id, self.capitulo);
+        if self.ultimo_anuncio_capitulo != Some(chave) {
+            self.ultimo_anuncio_capitulo = Some(chave);
+            self.destaque_versiculo = None;
+            crate::a11y::announce(
+                &self.ctx,
+                &crate::i18n::anuncio_capitulo(&livro.nome, self.capitulo, self.versiculos.len()),
+            );
+        }
         Ok(())
     }
 
@@ -1184,6 +1274,7 @@ impl BibliaApp {
         self.capitulo = capitulo.max(1);
         self.versiculo_sel = versiculo;
         self.scroll_pendente = versiculo.is_some();
+        self.destaque_versiculo = None; // #175: trocar de capítulo limpa o destaque
         self.seletor_livros = false;
         // Navegação fecha o painel de referências cruzadas (#57).
         self.referencias_cruzadas_versiculo = None;
@@ -1191,6 +1282,73 @@ impl BibliaApp {
         self.carregar_capitulo_avisando();
         // #34: o registro do versículo acontece apenas em `abrir_versiculo`.
         self.navegar(Pagina::Biblia);
+    }
+
+    /// Rola até o versículo selecionado e o destaca por alguns segundos (#175).
+    pub fn centralizar_versiculo_selecionado(&mut self) {
+        if let Some(numero) = self.versiculo_sel {
+            self.destaque_versiculo = Some((numero, Instant::now()));
+            self.scroll_pendente = true;
+        }
+    }
+
+    /// Texto completo do capítulo atual (clipboard/TXT, #181).
+    pub fn texto_capitulo_atual(&self) -> String {
+        let nome = self
+            .livro_atual()
+            .map(|l| l.nome.clone())
+            .unwrap_or_else(|| "Bíblia".to_string());
+        let mut texto = format!("{} {}\n", nome, self.capitulo);
+        for v in &self.versiculos {
+            texto.push_str(&format!("{} {}\n", v.numero, v.texto));
+        }
+        texto
+    }
+
+    /// Salva o capítulo atual em PDF (#181), reutilizando o export do serviço.
+    pub fn exportar_capitulo_pdf_atual(
+        &self,
+        caminho: &std::path::Path,
+    ) -> Result<(), BibliaError> {
+        let Some(livro) = self.livro_atual() else {
+            return Err(BibliaError::Outro(
+                "nenhum capítulo aberto para exportar".into(),
+            ));
+        };
+        if self.versiculos.is_empty() {
+            return Err(BibliaError::Outro(
+                "capítulo vazio; nada para exportar".into(),
+            ));
+        }
+        self.db
+            .exportar_capitulo_pdf(livro.id, self.capitulo, caminho)
+    }
+
+    /// Descarta todo o tempo de leitura (#180) e invalida o cartão da Início.
+    pub fn descartar_tempo_leitura(&mut self) {
+        match self.db.descartar_tempo_leitura() {
+            Ok(()) => {
+                self.invalidar_cache_dados();
+                self.set_status("Tempo de leitura descartado.");
+            }
+            Err(erro) => self.avisar_falha_dados("descartar o tempo de leitura", &erro),
+        }
+    }
+
+    /// Importa um pacote local de tradução (#191) sem selecioná-lo.
+    pub fn importar_pacote_traducao(&mut self, caminho: &std::path::Path) {
+        match self.db.importar_pacote_traducao(caminho) {
+            Ok(nome) => self.set_status(format!(
+                "Tradução importada: {nome}. Escolha-a em Configurações para ler nela; a embutida continua o padrão."
+            )),
+            Err(erro) => self.set_erro(format!("Não foi possível importar a tradução: {erro}")),
+        }
+    }
+
+    /// Seleciona a tradução exibida na leitura (#191) e recarrega o capítulo.
+    pub fn selecionar_traducao(&mut self, nome: &str) {
+        self.salvar_configuracao(crate::data::models::chaves_config::VERSAO_BIBLIA, nome);
+        self.carregar_capitulo_avisando();
     }
 
     /// Abre/fecha o painel por versículo de referências cruzadas (#57).
@@ -1424,6 +1582,24 @@ impl BibliaApp {
     /// O backup automático é criado **antes** de substituir os dados; se ele
     /// falhar, a importação é abortada com os dados atuais intactos.
     pub fn executar_importacao(&mut self, caminho: &std::path::Path) {
+        self.executar_importacao_opcoes(caminho, &crate::data::models::ImportacaoOpcoes::tudo());
+    }
+
+    /// Importação seletiva confirmada (#188): backup prévio + importar só
+    /// as seções marcadas + recarregar.
+    pub fn executar_importacao_seletiva(
+        &mut self,
+        caminho: &std::path::Path,
+        opcoes: &crate::data::models::ImportacaoOpcoes,
+    ) {
+        self.executar_importacao_opcoes(caminho, opcoes);
+    }
+
+    fn executar_importacao_opcoes(
+        &mut self,
+        caminho: &std::path::Path,
+        opcoes: &crate::data::models::ImportacaoOpcoes,
+    ) {
         match self.db.fazer_backup_automatico() {
             Ok(Some(backup)) => {
                 self.set_status(format!("Backup prévio criado em {}", backup.display()));
@@ -1437,7 +1613,7 @@ impl BibliaApp {
                 return;
             }
         }
-        match self.db.importar(caminho) {
+        match self.db.importar_seletivo(caminho, opcoes) {
             Ok(()) => {
                 self.recarregar_colecoes_avisando();
                 self.recarregar_configuracoes();
@@ -1466,22 +1642,10 @@ impl BibliaApp {
 
     // ---- Título dinâmico (#151), arquivos soltos (#152), agendamento (#153/#155) ----
 
-    /// Título da janela para a página/posição atual (#151).
+    /// Título da janela para a página/posição atual (#151, strings no i18n #184).
     pub fn titulo_janela_atual(&self) -> String {
-        match self.pagina {
-            Pagina::Inicio => "Bíblia Sagrada — Início".to_string(),
-            Pagina::Biblia => match self.livro_atual() {
-                Some(livro) => format!("{} {} — Bíblia Sagrada", livro.nome, self.capitulo),
-                None => "Bíblia Sagrada".to_string(),
-            },
-            Pagina::Busca => "Buscar — Bíblia Sagrada".to_string(),
-            Pagina::Favoritos => "Favoritos — Bíblia Sagrada".to_string(),
-            Pagina::Anotacoes => "Anotações — Bíblia Sagrada".to_string(),
-            Pagina::Configuracoes => "Configurações — Bíblia Sagrada".to_string(),
-            Pagina::Historico => "Histórico — Bíblia Sagrada".to_string(),
-            Pagina::VersiculoDia => "Versículo do dia — Bíblia Sagrada".to_string(),
-            Pagina::Planos => "Planos de leitura — Bíblia Sagrada".to_string(),
-        }
+        let nome = self.livro_atual().map(|l| l.nome.as_str());
+        crate::i18n::titulo_janela(self.pagina, nome, self.capitulo)
     }
 
     /// Envia o título ao viewport só quando ele muda (#151).
@@ -2080,6 +2244,41 @@ impl BibliaApp {
                 self.recarregar_plano_dia(id);
             }
         }
+    }
+
+    /// Salta a visualização para um dia específico do plano (#179).
+    ///
+    /// Só muda o dia visível: não altera progresso, streak nem conclusão.
+    pub fn ir_para_dia_plano(&mut self, dia: i32) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            return;
+        };
+        let total = self
+            .ui
+            .planos
+            .iter()
+            .find(|p| p.id == plano_id)
+            .map(|p| p.total_dias)
+            .unwrap_or(1)
+            .max(1);
+        self.ui.plano_dia_visivel = dia.clamp(1, total);
+        self.recarregar_plano_dia(plano_id);
+    }
+
+    /// Volta a visualização do plano ao dia atual de calendário (#179).
+    pub fn voltar_dia_atual_plano(&mut self) {
+        let Some(plano_id) = self.ui.plano_sel else {
+            return;
+        };
+        match self.db.plano_hoje(plano_id) {
+            Ok(Some(dia)) => self.ui.plano_dia_visivel = dia.dia,
+            Ok(None) => self.ui.plano_dia_visivel = 1,
+            Err(erro) => {
+                self.avisar_falha_dados("voltar ao dia atual do plano", &erro);
+                return;
+            }
+        }
+        self.recarregar_plano_dia(plano_id);
     }
 
     /// Marca/desmarca um capítulo do plano (#59).
@@ -3061,15 +3260,16 @@ impl BibliaApp {
                 });
 
                 ui.menu_button("Navegação", |ui| {
-                    for (rotulo, pagina) in [
-                        ("Início", Pagina::Inicio),
-                        ("Bíblia", Pagina::Biblia),
-                        ("Buscar", Pagina::Busca),
-                        ("Favoritos", Pagina::Favoritos),
-                        ("Anotações", Pagina::Anotacoes),
-                        ("Configurações", Pagina::Configuracoes),
-                        ("Histórico", Pagina::Historico),
+                    for pagina in [
+                        Pagina::Inicio,
+                        Pagina::Biblia,
+                        Pagina::Busca,
+                        Pagina::Favoritos,
+                        Pagina::Anotacoes,
+                        Pagina::Configuracoes,
+                        Pagina::Historico,
                     ] {
+                        let rotulo = crate::i18n::nome_pagina(pagina);
                         if ui.button(rotulo).clicked() {
                             self.navegar(pagina);
                             ui.close();
@@ -3226,15 +3426,25 @@ impl BibliaApp {
             {
                 self.capitulo_anterior();
             }
+            // #182: ↑/↓ movem a seleção (↓ sem seleção → primeiro;
+            // ↑ sem seleção → último) e rolam até ela (discreto, uma vez).
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
-                let atual = self.versiculo_sel.unwrap_or(0);
-                if (atual as usize) < self.versiculos.len() {
-                    self.versiculo_sel = Some(atual + 1);
+                let numeros: Vec<i32> = self.versiculos.iter().map(|v| v.numero).collect();
+                if let Some(n) = proximo_versiculo_selecionado(self.versiculo_sel, &numeros, true) {
+                    self.versiculo_sel = Some(n);
+                    self.scroll_pendente = true;
+                    self.destaque_versiculo = None;
+                    self.ui.biblia_janela_ancora = None;
                 }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-                if let Some(atual) = self.versiculo_sel {
-                    self.versiculo_sel = Some(atual.saturating_sub(1).max(1));
+                let numeros: Vec<i32> = self.versiculos.iter().map(|v| v.numero).collect();
+                if let Some(n) = proximo_versiculo_selecionado(self.versiculo_sel, &numeros, false)
+                {
+                    self.versiculo_sel = Some(n);
+                    self.scroll_pendente = true;
+                    self.destaque_versiculo = None;
+                    self.ui.biblia_janela_ancora = None;
                 }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F)) {
@@ -3312,6 +3522,9 @@ impl BibliaApp {
             reduce_motion: false,
             escala_global: 1.0,
             scroll_pendente: false,
+            destaque_versiculo: None,
+            ultimo_anuncio_pagina: None,
+            ultimo_anuncio_capitulo: None,
             foco_busca: false,
             // #55: lido no startup; o valor salvo é restaurado logo após
             // `carregar_capitulo()` na sessão persistida.

@@ -4,6 +4,17 @@ use crate::app::BibliaApp;
 use crate::data::models::{ModoBusca, Testamento, LIMITE_BUSCA_MAXIMO};
 use crate::theme;
 
+/// Ditado por voz na busca (#177).
+///
+/// egui não expõe reconhecimento de fala e não há API estável de ditado no
+/// Linux (nem ferramenta uniforme macOS/Windows via egui). Sem suporte do
+/// sistema, o botão de microfone **nem aparece** — nada de botão quebrado
+/// prometendo o que não entrega. Se um dia houver ditado do SO, este ponto
+/// é onde ele entra: o texto reconhecido preenche `app.busca_termo`.
+pub fn ditado_de_voz_disponivel() -> bool {
+    false
+}
+
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let p = crate::theme::palette(app.tema_efetivo());
 
@@ -45,6 +56,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .size(12.0)
             .color(p.ink_soft),
     );
+    // #177: microfone só onde o SO oferece ditado (hoje: em lugar nenhum —
+    // ver `ditado_de_voz_disponivel`); sem suporte, nenhum botão na tela.
+    if ditado_de_voz_disponivel() && ui.button("Buscar por voz").clicked() {
+        app.set_status("Ditado de voz não disponível nesta plataforma.");
+    }
     ui.add_space(12.0);
     // #56: `Vec<(i64, &str)>`; sem `.clone()` por frame.
     let livros: Vec<(i64, &str)> = app.livros.iter().map(|l| (l.id, l.nome.as_str())).collect();

@@ -46,16 +46,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     // Rótulos textuais: a fonte embutida não cobre glifos de ícones e um
     // caractere ausente apareceria como "?" na interface.
-    for (nome, pagina) in [
-        ("Início", Pagina::Inicio),
-        ("Bíblia", Pagina::Biblia),
-        ("Buscar", Pagina::Busca),
-        ("Favoritos", Pagina::Favoritos),
-        ("Planos", Pagina::Planos),
-        ("Anotações", Pagina::Anotacoes),
-        ("Histórico", Pagina::Historico),
-        ("Configurações", Pagina::Configuracoes),
+    for pagina in [
+        Pagina::Inicio,
+        Pagina::Biblia,
+        Pagina::Busca,
+        Pagina::Favoritos,
+        Pagina::Planos,
+        Pagina::Anotacoes,
+        Pagina::Historico,
+        Pagina::Configuracoes,
     ] {
+        let nome = crate::i18n::nome_pagina(pagina);
         let ativo = std::mem::discriminant(&app.pagina) == std::mem::discriminant(&pagina);
         item(ui, app, &p, nome, pagina, ativo);
         ui.add_space(3.0);

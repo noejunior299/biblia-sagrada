@@ -37,9 +37,45 @@ rm -f "$DISTS/Packages" "$DISTS/Packages.gz" "$OUT/dists/$SUITE/Release" "$OUT/d
 
 cp "$DEB" "$POOL/"
 
+# #186: publicar só a versão atual. Remove do pool qualquer .deb cuja
+# versão (do nome do arquivo) difira da do pacote publicado — limpeza
+# documentada em docs/release.md §8 — e a verificação pós-geração abaixo
+# reprova se ainda restar versão divergente.
+versao_do_arquivo() {
+    local base
+    base="$(basename "$1")"
+    base="${base#${PKG}_}"
+    echo "${base%%_*}"
+}
+VERSAO_DEB="$(versao_do_arquivo "$DEB")"
+for antigo in "$POOL"/${PKG}_*.deb; do
+    [[ -e "$antigo" ]] || continue
+    if [[ "$(versao_do_arquivo "$antigo")" != "$VERSAO_DEB" ]]; then
+        echo "removendo do pool (versão divergente da atual ${VERSAO_DEB}): $antigo"
+        rm -f "$antigo"
+    fi
+done
+
 # Packages relativo à raiz do repo APT ($OUT)
 ( cd "$OUT" && apt-ftparchive packages pool ) > "$DISTS/Packages"
 gzip -nf9 -c "$DISTS/Packages" > "$DISTS/Packages.gz"
+
+# #186: verificação pós-publicação obrigatória — o `Version:` do Packages
+# gerado precisa ser o do .deb publicado, e nenhum .deb do pool pode
+# divergir dele (senão o pool e o Packages publicados se contradizem).
+VERSAO_PACKAGES="$(awk '/^Version:/{print $2; exit}' "$DISTS/Packages")"
+if [[ -z "$VERSAO_PACKAGES" || "$VERSAO_PACKAGES" != "$VERSAO_DEB" ]]; then
+    echo "ERRO: Version: do Packages (${VERSAO_PACKAGES:-vazio}) != versão do .deb (${VERSAO_DEB})" >&2
+    exit 1
+fi
+for deb_pool in "$POOL"/${PKG}_*.deb; do
+    [[ -e "$deb_pool" ]] || continue
+    if [[ "$(versao_do_arquivo "$deb_pool")" != "$VERSAO_PACKAGES" ]]; then
+        echo "ERRO: pool diverge do Packages: $deb_pool (esperado ${VERSAO_PACKAGES})" >&2
+        exit 1
+    fi
+done
+echo "OK: pool e Packages somente na versão ${VERSAO_PACKAGES} (#186)"
 
 # Release (não incluir Release próprio nos checksums)
 REL="$OUT/dists/$SUITE/Release"
