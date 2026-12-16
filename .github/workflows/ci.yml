@@ -235,7 +235,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            build-essential ca-certificates curl file pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
             libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
             libasound2-dev libfontconfig1-dev xvfb \
             libxkbcommon-x11-0 libgtk-3-0 libdbus-1-3 libgl1 libx11-6 \
