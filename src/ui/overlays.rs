@@ -49,6 +49,8 @@ pub fn ui(ctx: &egui::Context, app: &mut BibliaApp) {
         app.ui.seletor_termo.clear();
         app.ui.seletor_livro = None;
         app.ui.seletor_foco = true;
+        // #178: recarregar os lidos na próxima abertura (podem ter mudado).
+        app.ui.seletor_lidos_livro = None;
     }
 
     // Um único modal por frame. Além de evitar sobreposição de janelas,
@@ -81,7 +83,17 @@ fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(
-                "Importar substituirá favoritos, anotações, histórico, planos, tags e marcadores atuais pelos do arquivo:",
+                "Importar substituirá os dados atuais das seções marcadas pelos do arquivo (as desmarcadas ficam intactas):",
+            );
+            // #188: importação seletiva (backup prévio continua em executar_importacao).
+            ui.checkbox(&mut app.ui.imp_favoritos, "Favoritos");
+            ui.checkbox(&mut app.ui.imp_anotacoes, "Anotações e marcadores");
+            ui.checkbox(&mut app.ui.imp_planos, "Planos de leitura");
+            ui.checkbox(&mut app.ui.imp_tempo, "Tempo de leitura");
+            ui.checkbox(&mut app.ui.imp_config, "Configurações");
+            ui.checkbox(
+                &mut app.ui.imp_historico_capitulos,
+                "Histórico e capítulos lidos",
             );
             ui.label(egui::RichText::new(caminho.display().to_string()).strong());
             ui.add_space(4.0);
@@ -91,7 +103,18 @@ fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 if ui.button("Cancelar").clicked() {
                     cancelar = true;
                 }
-                if theme::botao_primario(ui, "Importar e substituir", p).clicked() {
+                let tudo = app.ui.imp_favoritos
+                    && app.ui.imp_anotacoes
+                    && app.ui.imp_planos
+                    && app.ui.imp_tempo
+                    && app.ui.imp_config
+                    && app.ui.imp_historico_capitulos;
+                let rotulo = if tudo {
+                    crate::i18n::pt::IMPORTAR_E_SUBSTITUIR
+                } else {
+                    crate::i18n::pt::IMPORTAR
+                };
+                if theme::botao_primario(ui, rotulo, p).clicked() {
                     importar = true;
                 }
             });
@@ -101,7 +124,12 @@ fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     }
     if importar {
         app.importacao_pendente = None;
-        app.executar_importacao(&caminho);
+        let opcoes = app.ui.opcoes_importacao();
+        if opcoes == crate::data::models::ImportacaoOpcoes::tudo() {
+            app.executar_importacao(&caminho);
+        } else {
+            app.executar_importacao_seletiva(&caminho, &opcoes);
+        }
     }
 }
 
@@ -325,16 +353,46 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                             .size(12.0)
                             .color(p.ink_soft),
                     );
+                    // #178: progresso do livro — capítulos lidos (✓) e %.
+                    if app.ui.seletor_lidos_livro != Some(id) {
+                        match app.db.capitulos_lidos_do_livro(id) {
+                            Ok(lidos) => app.ui.seletor_lidos = lidos,
+                            Err(_) => app.ui.seletor_lidos.clear(),
+                        }
+                        app.ui.seletor_lidos_livro = Some(id);
+                    }
+                    let lidos = app.ui.seletor_lidos.clone();
+                    let lidos_no_livro = lidos.iter().filter(|c| **c >= 1 && **c <= total).count();
+                    let percentual = if total > 0 {
+                        lidos_no_livro as f32 * 100.0 / total as f32
+                    } else {
+                        0.0
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} de {} capítulos lidos ({percentual:.0}%)",
+                            lidos_no_livro, total
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(p.ink),
+                    );
                     let mut ir: Option<i32> = None;
                     egui::ScrollArea::vertical()
                         .max_height(190.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for c in 1..=total {
-                                    let rotulo = egui::RichText::new(c.to_string()).color(p.ink);
+                                    // ✓ marca capítulo lido (#178); alvo ≥44px (#189).
+                                    let texto = if lidos.contains(&c) {
+                                        format!("✓{c}")
+                                    } else {
+                                        c.to_string()
+                                    };
+                                    let rotulo = egui::RichText::new(texto).color(p.ink);
                                     if ui
                                         .add_sized(
-                                            [38.0, theme::ALVO_MINIMO],
+                                            [theme::ALVO_MINIMO, theme::ALVO_MINIMO],
                                             egui::Button::new(rotulo),
                                         )
                                         .clicked()
@@ -358,7 +416,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             }
 
             ui.add_space(10.0);
-            if ui.button("Fechar").clicked() {
+            if ui.button(crate::i18n::pt::FECHAR).clicked() {
                 fecha = true;
             }
         });
@@ -809,7 +867,7 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(380.0);
             ui.label(
-                egui::RichText::new("Atalhos de teclado")
+                egui::RichText::new(crate::i18n::pt::ATALHOS_TITULO)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -836,7 +894,10 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     "Acionar controle focado / selecionar versículo",
                 ),
                 ("Setas esquerda/direita", "Capítulo anterior ou seguinte"),
-                ("Setas acima/abaixo", "Versículo anterior ou seguinte"),
+                (
+                    "Setas acima/abaixo",
+                    crate::i18n::pt::ATALHO_SETAS_VERSICULO,
+                ),
                 ("F / N", "Favoritar ou anotar o versículo"),
                 ("F11", "Tela inteira"),
                 ("Esc", "Fechar a janela aberta"),

@@ -193,12 +193,25 @@ Baixe o `.deb` da Release recém-publicada e rode, numa branch `apt/<versão>`
 a partir da `origin/main`:
 
 ```sh
-rm -f apt/pool/main/b/biblia-sagrada/biblia-sagrada_<versão-anterior>-1_amd64.deb
 APT_GPG_PRIVATE_KEY="$(cat <chave-privada>)" APT_GPG_KEYID=<keyid> \
   bash scripts/build-apt-repo.sh apt <deb-baixado>.deb
 ```
 
-Verifique `Version:` no `Packages` gerado e a assinatura do `InRelease`
-(`gpg --verify`), abra o PR `apt: publicar <versão>`, mergeie e confira
+**Limpeza do pool (#186, automática no script):** o `build-apt-repo.sh`
+remove do pool todo `.deb` cuja versão difira da publicada, de modo que o
+repositório sirva **só a versão atual**. Não é preciso (nem se deve)
+lembrar o `rm` manual de versões antigas; se algum `.deb` divergente
+restar, o script **falha** na verificação pós-geração.
+
+**Verificação pós-publicação obrigatória (#186):** depois de gerar,
+compare o `Version:` esperado com o do `Packages`:
+
+```sh
+grep '^Version:' apt/dists/stable/main/binary-amd64/Packages
+# esperado: exatamente a versão da release (ex.: 1.4.11-1)
+```
+
+Só então confira a assinatura do `InRelease` (`gpg --verify`), abra o PR
+`apt: publicar <versão>`, mergeie e confira
 `https://noejunior299.github.io/biblia-sagrada/apt` servindo a nova versão.
 Detalhes e pré-requisitos em `docs/apt-repo.md`.

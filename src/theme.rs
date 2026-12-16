@@ -246,7 +246,11 @@ pub fn botao_primario(ui: &mut egui::Ui, rotulo: impl Into<String>, p: &Palette)
         w.active.weak_bg_fill = p.gold_pressionado;
         w.active.bg_stroke = Stroke::new(1.0_f32, p.gold_pressionado);
         w.active.fg_stroke = Stroke::new(1.0_f32, p.sobre_ouro);
-        ui.add(egui::Button::new(egui::RichText::new(rotulo).strong()))
+        // #189: alvo mínimo de toque também nos botões primários.
+        ui.add(
+            egui::Button::new(egui::RichText::new(rotulo).strong())
+                .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
+        )
     })
     .inner
 }

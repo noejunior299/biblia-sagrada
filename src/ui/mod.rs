@@ -104,6 +104,42 @@ pub struct EstadoUi {
     /// O campo de referência assume o foco ao abrir.
     pub referencia_foco: bool,
     pub erro_referencia: String,
+    // ---- Rodada #173–#191 ----
+    /// Confirmação em dois cliques de "Zerar tempo de leitura" (#180).
+    pub confirmar_zerar_tempo: bool,
+    /// Seções marcadas na confirmação de importação seletiva (#188).
+    pub imp_favoritos: bool,
+    pub imp_anotacoes: bool,
+    pub imp_planos: bool,
+    pub imp_tempo: bool,
+    pub imp_config: bool,
+    pub imp_historico_capitulos: bool,
+    /// Campo "Dia" do detalhe do plano (#179).
+    pub plano_dia_alvo: i32,
+    /// Janela de versículos renderizados (#176): índice do primeiro visível.
+    pub biblia_janela_inicio: usize,
+    /// Chave `(livro_id, capítulo)` da janela atual; trocar zera o início.
+    pub biblia_janela_chave: (i64, i32),
+    /// Âncora manual da janela (#176) após "mostrar mais"; `None` = segue a seleção.
+    pub biblia_janela_ancora: Option<usize>,
+    /// Capítulos lidos do livro aberto no seletor (#178), cache por livro.
+    pub seletor_lidos: std::collections::HashSet<i32>,
+    pub seletor_lidos_livro: Option<i64>,
+}
+
+impl EstadoUi {
+    /// Opções da importação seletiva a partir dos checkboxes (#188).
+    pub fn opcoes_importacao(&self) -> crate::data::models::ImportacaoOpcoes {
+        crate::data::models::ImportacaoOpcoes {
+            favoritos: self.imp_favoritos,
+            anotacoes: self.imp_anotacoes,
+            planos: self.imp_planos,
+            tempo_leitura: self.imp_tempo,
+            configuracoes: self.imp_config,
+            historico: self.imp_historico_capitulos,
+            capitulos_lidos: self.imp_historico_capitulos,
+        }
+    }
 }
 
 impl Default for EstadoUi {
@@ -155,6 +191,19 @@ impl Default for EstadoUi {
             formato_card: crate::data::card::FormatoCard::Quadrado,
             referencia_foco: true,
             erro_referencia: String::new(),
+            confirmar_zerar_tempo: false,
+            imp_favoritos: true,
+            imp_anotacoes: true,
+            imp_planos: true,
+            imp_tempo: true,
+            imp_config: true,
+            imp_historico_capitulos: true,
+            plano_dia_alvo: 1,
+            biblia_janela_inicio: 0,
+            biblia_janela_chave: (0, 0),
+            biblia_janela_ancora: None,
+            seletor_lidos: std::collections::HashSet::new(),
+            seletor_lidos_livro: None,
         }
     }
 }

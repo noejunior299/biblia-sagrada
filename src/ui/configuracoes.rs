@@ -404,6 +404,97 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
     );
 
+    // ---- Tradução opcional (#191) e tempo de leitura (#180) ----
+    ui.add_space(26.0);
+    secao(ui, "Tradução e privacidade", &p);
+    let versao_atual = match app.dados_em_cache("configuracoes", |db| db.configuracoes()) {
+        Ok(c) => c.versao_biblia,
+        Err(_) => crate::data::models::VERSAO_BIBLIA_PADRAO.to_string(),
+    };
+    let importadas = app.db.traducoes_importadas().unwrap_or_default();
+    let rotulo_versao = if versao_atual == crate::data::models::VERSAO_BIBLIA_PADRAO {
+        crate::i18n::pt::TRADUCAO_EMBUTIDA.to_string()
+    } else {
+        versao_atual.clone()
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Tradução da leitura");
+        let mut escolher: Option<String> = None;
+        egui::ComboBox::from_id_salt("versao-biblia")
+            .selected_text(rotulo_versao)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(
+                        versao_atual == crate::data::models::VERSAO_BIBLIA_PADRAO,
+                        crate::i18n::pt::TRADUCAO_EMBUTIDA,
+                    )
+                    .clicked()
+                {
+                    escolher = Some(crate::data::models::VERSAO_BIBLIA_PADRAO.to_string());
+                }
+                for t in &importadas {
+                    if ui
+                        .selectable_label(versao_atual == t.nome, &t.nome)
+                        .clicked()
+                    {
+                        escolher = Some(t.nome.clone());
+                    }
+                }
+            });
+        if let Some(nome) = escolher {
+            if nome != versao_atual {
+                app.selecionar_traducao(&nome);
+            }
+        }
+        if ui
+            .add(
+                egui::Button::new(crate::i18n::pt::IMPORTAR_PACOTE_TRADUCAO)
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
+            .clicked()
+        {
+            match crate::app::dialogo_abrir_pacote_traducao() {
+                Some(caminho) => app.importar_pacote_traducao(&caminho),
+                None => app.set_status("Importação de tradução cancelada."),
+            }
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "Pacote local (JSON) com cobertura completa dos versículos; a embutida permanece o padrão.",
+        )
+        .size(12.0)
+        .color(p.ink_soft),
+    );
+    ui.add_space(10.0);
+    // #180: apagar o tempo de leitura (privacidade), com confirmação.
+    if app.ui.confirmar_zerar_tempo {
+        ui.label("Zerar todo o tempo de leitura registrado?");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(crate::i18n::pt::CANCELAR).clicked() {
+                app.ui.confirmar_zerar_tempo = false;
+            }
+            if ui
+                .add(
+                    egui::Button::new(crate::i18n::pt::CONFIRMAR_ZERAR_TEMPO)
+                        .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+                )
+                .clicked()
+            {
+                app.ui.confirmar_zerar_tempo = false;
+                app.descartar_tempo_leitura();
+            }
+        });
+    } else if ui
+        .add(
+            egui::Button::new(crate::i18n::pt::ZERAR_TEMPO_LEITURA)
+                .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+        )
+        .clicked()
+    {
+        app.ui.confirmar_zerar_tempo = true;
+    }
+
     ui.add_space(26.0);
     secao(ui, "Sobre", &p);
     ui.label(

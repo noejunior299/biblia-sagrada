@@ -7,6 +7,7 @@ mod app_sessao;
 // a este módulo — app/ui/a11y/theme/native_menu seguem limpos sem ele (#131).
 #[allow(dead_code)]
 mod data;
+mod i18n;
 mod native_menu;
 mod theme;
 mod ui;

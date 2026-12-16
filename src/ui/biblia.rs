@@ -5,8 +5,9 @@
 
 use eframe::egui;
 
-use crate::app::BibliaApp;
+use crate::app::{BibliaApp, JANELA_VERSICULOS_RAIO};
 use crate::data::models::Livro;
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 /// Ação adiada (#56).
@@ -19,6 +20,10 @@ enum BibliaAcao {
     RemoverTrecho(i64),
     CentralizarVersiculo,
     AlternarFala,
+    CopiarCapitulo,
+    SalvarCapituloPdf,
+    ExpandirAntes(usize),
+    ExpandirDepois(usize),
 }
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -28,7 +33,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         .livros
         .get(app.livro_idx)
         .map(|l| l.nome.clone())
-        .unwrap_or_else(|| "Bíblia".to_string());
+        .unwrap_or_else(|| pt::PAGINA_BIBLIA.to_string());
     let total = app
         .livros
         .get(app.livro_idx)
@@ -48,7 +53,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     // Barra de referência única. Rótulos textuais: os glifos de seta não são
     // cobertos pela fonte embutida e apareceriam como "?" em alguns sistemas.
     ui.horizontal(|ui| {
-        let botao_voltar = egui::Button::new(egui::RichText::new("Anterior").size(12.0))
+        let botao_voltar = egui::Button::new(egui::RichText::new(pt::ANTERIOR).size(12.0))
             .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
         if ui.add_enabled(pode_voltar, botao_voltar).clicked() {
             if let Some((id, _, cap)) = anterior.as_ref() {
@@ -56,8 +61,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
         ui.add_space(6.0);
+        // #189: alvos mínimos de 44px também no nome do livro.
         if ui
-            .button(egui::RichText::new(nome.clone()).strong().color(p.ink))
+            .add(
+                egui::Button::new(egui::RichText::new(nome.clone()).strong().color(p.ink))
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
             .clicked()
         {
             abrir_seletor = true;
@@ -67,7 +76,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .size(12.0)
                 .color(p.ink_soft),
         );
-        let botao_avancar = egui::Button::new(egui::RichText::new("Próximo").size(12.0))
+        let botao_avancar = egui::Button::new(egui::RichText::new(pt::PROXIMO).size(12.0))
             .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO));
         if ui.add_enabled(pode_avancar, botao_avancar).clicked() {
             if let Some((id, _, cap)) = seguinte.as_ref() {
@@ -75,15 +84,21 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
         ui.add_space(10.0);
-        if ui.button("Escolher livro").clicked() {
+        if ui
+            .add(
+                egui::Button::new(pt::ESCOLHER_LIVRO)
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
+            .clicked()
+        {
             abrir_seletor = true;
         }
         ui.add_space(10.0);
         // #154: ouvir o capítulo em voz alta (TTS do sistema) / parar.
         let rotulo_fala = if app.falando() {
-            "Parar de ouvir"
+            pt::PARAR_DE_OUVIR
         } else {
-            "Ouvir capítulo"
+            pt::OUVIR_CAPITULO
         };
         if ui
             .add_enabled(
@@ -94,6 +109,28 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .clicked()
         {
             acao = Some(BibliaAcao::AlternarFala);
+        }
+        ui.add_space(10.0);
+        // #181: salvar/copiar o capítulo aberto, sem exportar tudo.
+        if ui
+            .add_enabled(
+                !app.versiculos.is_empty(),
+                egui::Button::new(pt::SALVAR_CAPITULO_PDF)
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
+            .clicked()
+        {
+            acao = Some(BibliaAcao::SalvarCapituloPdf);
+        }
+        if ui
+            .add_enabled(
+                !app.versiculos.is_empty(),
+                egui::Button::new(pt::COPIAR_CAPITULO)
+                    .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+            )
+            .clicked()
+        {
+            acao = Some(BibliaAcao::CopiarCapitulo);
         }
     });
     ui.add_space(8.0);
@@ -111,6 +148,25 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let mostrar_numeros = app.mostrar_numeros;
     let modo_foco = app.modo_foco;
     let versiculo_sel = app.versiculo_sel;
+    // #176: renderiza só uma janela (±40) em torno da seleção/âncora;
+    // capítulos longos (Salmo 119) não pagam os 176 versículos por frame.
+    // Setas de teclado movem a seleção e a janela segue (ver `atalhos`).
+    let livro_id_atual = app.livros.get(app.livro_idx).map(|l| l.id).unwrap_or(0);
+    let chave_janela = (livro_id_atual, capitulo);
+    if app.ui.biblia_janela_chave != chave_janela {
+        app.ui.biblia_janela_chave = chave_janela;
+        app.ui.biblia_janela_inicio = 0;
+        app.ui.biblia_janela_ancora = None;
+    }
+    let sel_idx = app
+        .ui
+        .biblia_janela_ancora
+        .filter(|a| *a < n_versiculos)
+        .or_else(|| versiculo_sel.and_then(|n| app.versiculos.iter().position(|v| v.numero == n)));
+    let janela_inicio =
+        crate::app::janela_ajustada(app.ui.biblia_janela_inicio, sel_idx, n_versiculos);
+    app.ui.biblia_janela_inicio = janela_inicio;
+    let janela_fim = (janela_inicio + 2 * JANELA_VERSICULOS_RAIO + 1).min(n_versiculos);
     ui.horizontal(|ui| {
         ui.add_space(recuo);
         ui.allocate_ui_with_layout(
@@ -141,16 +197,29 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.horizontal_wrapped(|ui| {
                     let maximo = n_versiculos.max(1) as i32;
                     ui.label("De");
-                    ui.add(
+                    // #183: nome acessível nos controles do trecho (kittest).
+                    let resp_inicio = ui.add(
                         egui::DragValue::new(&mut app.ui.trecho_inicio)
                             .range(1..=maximo)
                             .speed(0.0),
                     );
+                    crate::a11y::widget_info(
+                        &resp_inicio,
+                        egui::Role::SpinButton,
+                        "Versículo inicial do trecho",
+                        true,
+                    );
                     ui.label("até");
-                    ui.add(
+                    let resp_fim = ui.add(
                         egui::DragValue::new(&mut app.ui.trecho_fim)
                             .range(1..=maximo)
                             .speed(0.0),
+                    );
+                    crate::a11y::widget_info(
+                        &resp_fim,
+                        egui::Role::SpinButton,
+                        "Versículo final do trecho",
+                        true,
                     );
                     let rotulo_cor = app
                         .ui
@@ -158,7 +227,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .as_deref()
                         .and_then(theme::rotulo_marcador)
                         .unwrap_or("Sem cor");
-                    egui::ComboBox::from_id_salt("biblia-trecho-cor")
+                    let resp_cor = egui::ComboBox::from_id_salt("biblia-trecho-cor")
                         .selected_text(rotulo_cor)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut app.ui.trecho_cor, None, "Sem cor");
@@ -170,6 +239,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 );
                             }
                         });
+                    crate::a11y::widget_info(
+                        &resp_cor.response,
+                        egui::Role::ComboBox,
+                        "Cor do marcador por trecho",
+                        true,
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut app.ui.trecho_nota)
                             .hint_text("Nota (opcional)")
@@ -182,7 +257,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     if ui
                         .add_enabled(
                             app.versiculo_sel.is_some(),
-                            egui::Button::new("Centralizar no versículo"),
+                            egui::Button::new(pt::CENTRALIZAR_VERSICULO)
+                                .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
                         )
                         .clicked()
                     {
@@ -218,10 +294,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 }
                 ui.add_space(18.0);
 
+                // #176: fora da janela, botões expandem a renderização.
+                if janela_inicio > 0
+                    && ui
+                        .add(
+                            egui::Button::new(pt::MOSTRAR_ANTERIORES)
+                                .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+                        )
+                        .clicked()
+                {
+                    acao = Some(BibliaAcao::ExpandirAntes(janela_inicio));
+                }
+
                 // Leitura sem mutar `app` dentro do laço; ações adiadas.
                 // #128: sem clone da lista por frame — índice e campos copiados;
                 // o borrow do texto dura só a criação do rótulo (ver abaixo).
-                for idx in 0..n_versiculos {
+                for idx in janela_inicio..janela_fim {
                     let vid = app.versiculos[idx].id;
                     let numero = app.versiculos[idx].numero;
                     let favorito = app.favoritos_ids.contains(&vid);
@@ -308,6 +396,43 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     egui::StrokeKind::Inside,
                                 );
                             }
+                            // #175: destaque temporário (~3s) ao centralizar.
+                            if let Some((numero_destaque, desde)) = app.destaque_versiculo {
+                                if numero_destaque == numero {
+                                    let agora = std::time::Instant::now();
+                                    if crate::app::destaque_ainda_ativo(desde, agora) {
+                                        ui.painter().rect_filled(
+                                            resp.rect.expand(6.0),
+                                            egui::CornerRadius::same(8),
+                                            egui::Color32::from_rgba_unmultiplied(
+                                                p.gold.r(),
+                                                p.gold.g(),
+                                                p.gold.b(),
+                                                55,
+                                            ),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            resp.rect.expand(6.0),
+                                            egui::CornerRadius::same(8),
+                                            egui::Stroke::new(
+                                                2.5_f32,
+                                                egui::Color32::from_rgba_unmultiplied(
+                                                    p.gold.r(),
+                                                    p.gold.g(),
+                                                    p.gold.b(),
+                                                    220,
+                                                ),
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let restante = crate::app::DESTAQUE_VERSICULO_DURACAO
+                                            .saturating_sub(agora.duration_since(desde));
+                                        ui.ctx().request_repaint_after(restante);
+                                    } else {
+                                        app.destaque_versiculo = None;
+                                    }
+                                }
+                            }
                             crate::a11y::selecionavel(&resp, referencia, selecionado);
                             // Rola até o versículo só quando a navegação pediu
                             // (ex.: referência / versículo do dia); depois o
@@ -328,6 +453,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 app.versiculo_sel = Some(numero);
                                 app.ui.trecho_inicio = numero;
                                 app.ui.trecho_fim = numero;
+                                // #175/#176: seleção manual limpa destaque e
+                                // devolve a janela para seguir a seleção.
+                                app.destaque_versiculo = None;
+                                app.ui.biblia_janela_ancora = None;
                             }
                             ui.add_space(4.0);
 
@@ -337,13 +466,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 ui.horizontal(|ui| {
                                     let (rotulo, dica, cor) = if favorito {
                                         (
-                                            "Remover favorito",
+                                            pt::REMOVER_FAVORITO,
                                             "Remover este versículo dos favoritos",
                                             p.wine,
                                         )
                                     } else {
                                         (
-                                            "Favoritar",
+                                            pt::FAVORITAR,
                                             "Guardar este versículo entre os favoritos",
                                             p.ink_soft,
                                         )
@@ -353,7 +482,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     }
                                     if theme::botao_acao(
                                         ui,
-                                        "Copiar",
+                                        pt::COPIAR,
                                         "Copiar o texto deste versículo",
                                         p.ink_soft,
                                         &p,
@@ -364,7 +493,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                     }
                                     if theme::botao_acao(
                                         ui,
-                                        "Anotar",
+                                        pt::ANOTAR,
                                         "Escrever uma anotação sobre este versículo",
                                         p.ink_soft,
                                         &p,
@@ -384,7 +513,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                         )
                                     } else {
                                         (
-                                            "Referências",
+                                            pt::REFERENCIAS,
                                             "Ver versículos relacionados a este versículo",
                                             p.ink_soft,
                                         )
@@ -405,6 +534,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     ui.add_space(14.0);
                 }
 
+                if janela_fim < n_versiculos
+                    && ui
+                        .add(
+                            egui::Button::new(pt::MOSTRAR_POSTERIORES)
+                                .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
+                        )
+                        .clicked()
+                {
+                    acao = Some(BibliaAcao::ExpandirDepois(janela_fim));
+                }
+
                 ui.add_space(22.0);
                 ui.separator();
                 ui.add_space(10.0);
@@ -414,7 +554,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let mut lido = app.capitulo_lido;
-                    if ui.checkbox(&mut lido, "Capítulo lido").changed() {
+                    if ui.checkbox(&mut lido, pt::CAPITULO_LIDO).changed() {
                         marcar_lido = Some(lido);
                     }
                     if lido {
@@ -448,10 +588,37 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         Some(BibliaAcao::SalvarTrecho) => app.salvar_marcador_trecho_atual(),
         Some(BibliaAcao::RemoverTrecho(id)) => app.remover_marcador_trecho(id),
         Some(BibliaAcao::CentralizarVersiculo) => {
-            // O laço do próximo frame rola até o selecionado (#54) e desliga.
-            app.scroll_pendente = true;
+            // #175: rola (#54) e destaca por ~3s (limpo na seleção manual).
+            app.ui.biblia_janela_ancora = None;
+            app.centralizar_versiculo_selecionado();
         }
         Some(BibliaAcao::AlternarFala) => app.alternar_fala(),
+        Some(BibliaAcao::CopiarCapitulo) => {
+            let texto = app.texto_capitulo_atual();
+            ui.ctx().copy_text(texto);
+            app.set_status("Capítulo copiado");
+        }
+        Some(BibliaAcao::SalvarCapituloPdf) => {
+            // #181/#147: destino no diálogo nativo; cancelar não escreve nada.
+            match crate::app::dialogo_salvar_exportacao("pdf", "PDF") {
+                Some(destino) => match app.exportar_capitulo_pdf_atual(&destino) {
+                    Ok(()) => app.set_status(format!("Capítulo salvo em {}", destino.display())),
+                    Err(erro) => {
+                        app.set_status(format!("Não foi possível salvar o capítulo: {erro}"))
+                    }
+                },
+                None => app.set_status("Exportação do capítulo cancelada."),
+            }
+        }
+        Some(BibliaAcao::ExpandirAntes(inicio)) => {
+            let diametro = 2 * JANELA_VERSICULOS_RAIO + 1;
+            app.ui.biblia_janela_inicio = inicio.saturating_sub(diametro);
+            app.ui.biblia_janela_ancora = Some(app.ui.biblia_janela_inicio);
+        }
+        Some(BibliaAcao::ExpandirDepois(fim)) => {
+            app.ui.biblia_janela_inicio = fim;
+            app.ui.biblia_janela_ancora = Some(fim);
+        }
         None => {}
     }
 }

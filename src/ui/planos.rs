@@ -14,6 +14,8 @@ enum Acao {
     Reiniciar,
     DiaAnterior,
     ProximoDia,
+    IrParaDia(i32),
+    VoltarDiaAtual,
     Marcar {
         dia: i32,
         livro_id: i64,
@@ -177,7 +179,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             let total_dias = plano.total_dias.max(1);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(dia_visivel > 1, egui::Button::new("Dia anterior"))
+                    .add_enabled(
+                        dia_visivel > 1,
+                        egui::Button::new(crate::i18n::pt::DIA_ANTERIOR)
+                            .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
+                    )
                     .clicked()
                 {
                     acao = Some(Acao::DiaAnterior);
@@ -189,10 +195,46 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .color(p.ink),
                 );
                 if ui
-                    .add_enabled(dia_visivel < total_dias, egui::Button::new("Próximo dia"))
+                    .add_enabled(
+                        dia_visivel < total_dias,
+                        egui::Button::new(crate::i18n::pt::PROXIMO_DIA)
+                            .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
+                    )
                     .clicked()
                 {
                     acao = Some(Acao::ProximoDia);
+                }
+            });
+            // #179: saltar para um dia específico (só visualização; não mexe
+            // em progresso nem streak) + voltar ao dia atual do calendário.
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::i18n::pt::IR_PARA_DIA);
+                app.ui.plano_dia_alvo = app.ui.plano_dia_alvo.clamp(1, total_dias.max(1));
+                let resp_dia = ui.add(
+                    egui::DragValue::new(&mut app.ui.plano_dia_alvo)
+                        .range(1..=total_dias.max(1))
+                        .speed(0.0),
+                );
+                crate::a11y::widget_info(
+                    &resp_dia,
+                    egui::Role::SpinButton,
+                    "Dia do plano para saltar",
+                    true,
+                );
+                if ui
+                    .add(egui::Button::new("Ir").min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)))
+                    .clicked()
+                {
+                    acao = Some(Acao::IrParaDia(app.ui.plano_dia_alvo));
+                }
+                if ui
+                    .add(
+                        egui::Button::new(crate::i18n::pt::VOLTAR_DIA_ATUAL)
+                            .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
+                    )
+                    .clicked()
+                {
+                    acao = Some(Acao::VoltarDiaAtual);
                 }
             });
             ui.add_space(8.0);
@@ -414,6 +456,8 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
         Some(Acao::DiaAnterior) => app.plano_dia_anterior(),
         Some(Acao::ProximoDia) => app.plano_proximo_dia(),
+        Some(Acao::IrParaDia(dia)) => app.ir_para_dia_plano(dia),
+        Some(Acao::VoltarDiaAtual) => app.voltar_dia_atual_plano(),
         Some(Acao::Marcar {
             dia,
             livro_id,

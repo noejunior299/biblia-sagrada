@@ -25,10 +25,10 @@ use serde_json::{json, Value};
 pub use crate::data::models::EstadoImportacao;
 use crate::data::models::{
     Anotacao, BibliaError, Configuracoes, CorFiltro, EscopoBusca, Estatisticas, FamiliaFonte,
-    Favorito, Historico, HistoricoVersiculo, Livro, MarcadorTrecho, ModoBusca, OrdenarFavoritos,
-    Paginacao, PlanoDia, PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada, Result,
-    ResultadoBusca, ResultadoPagina, TamanhoFonte, Tema, Testamento, Versiculo, VERSAO_EXPORTACAO,
-    VERSAO_SCHEMA,
+    Favorito, Historico, HistoricoVersiculo, ImportacaoOpcoes, Livro, MarcadorTrecho, ModoBusca,
+    OrdenarFavoritos, Paginacao, PlanoDia, PlanoItem, PlanoLeitura, Progresso, ReferenciaCruzada,
+    Result, ResultadoBusca, ResultadoPagina, TamanhoFonte, Tema, Testamento, TraducaoImportada,
+    Versiculo, VERSAO_BIBLIA_PADRAO, VERSAO_EXPORTACAO, VERSAO_SCHEMA,
 };
 use crate::data::seed::{self, CapituloSeed, VersiculoSeed};
 use crate::util::normalizar;
@@ -535,6 +535,9 @@ impl SqliteBibliaService {
             if versao < 6 {
                 migrar_v5_para_v6(&conn)?;
             }
+            if versao < 7 {
+                migrar_v6_para_v7(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {VERSAO_SCHEMA};"))?;
         }
         // Planos embutidos offline (#59): idempotente; precisa de `livros`.
@@ -667,12 +670,315 @@ impl SqliteBibliaService {
     }
 
     pub fn versiculos(&self, livro_id: i64, capitulo: i32) -> Result<Vec<Versiculo>> {
+        // #191: se a tradução selecionada (`versao_biblia`) é um pacote
+        // importado, o texto vem dele; os `id`s continuam os da tradução
+        // embutida (favoritos/anotações apontam para eles).
+        if let Some(traducao_id) = self.traducao_selecionada_id()? {
+            let mut stmt = self.conn.prepare(
+                "SELECT v.id, v.livro_id, v.capitulo, v.numero, t.texto \
+                 FROM versiculos v \
+                 JOIN versiculos_traducao t \
+                   ON t.traducao_id = ?3 AND t.livro_id = v.livro_id \
+                  AND t.capitulo = v.capitulo AND t.numero = v.numero \
+                 WHERE v.livro_id = ?1 AND v.capitulo = ?2 ORDER BY v.numero",
+            )?;
+            let linhas = stmt.query_map(params![livro_id, capitulo, traducao_id], |r| {
+                Ok(versiculo_de(r, 0))
+            })?;
+            return Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?);
+        }
         let mut stmt = self.conn.prepare(
             "SELECT id, livro_id, capitulo, numero, texto FROM versiculos \
              WHERE livro_id = ?1 AND capitulo = ?2 ORDER BY numero",
         )?;
         let linhas = stmt.query_map(params![livro_id, capitulo], |r| Ok(versiculo_de(r, 0)))?;
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Id da tradução importada nomeada em `versao_biblia`, se houver (#191).
+    fn traducao_selecionada_id(&self) -> Result<Option<i64>> {
+        let nome: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT valor FROM configuracoes WHERE chave = ?1",
+                params![crate::data::models::chaves_config::VERSAO_BIBLIA],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match nome {
+            Some(nome) if nome != VERSAO_BIBLIA_PADRAO => {
+                let id: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT id FROM traducoes WHERE nome = ?1",
+                        params![nome],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(id)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Pacotes de tradução importados (#191), em ordem alfabética.
+    pub fn traducoes_importadas(&self) -> Result<Vec<TraducaoImportada>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, nome, COALESCE(criado_em, '') FROM traducoes ORDER BY nome COLLATE NOCASE",
+        )?;
+        let linhas = stmt.query_map([], |r| {
+            Ok(TraducaoImportada {
+                id: r.get(0)?,
+                nome: r.get(1)?,
+                criado_em: r.get(2)?,
+            })
+        })?;
+        Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Importa um pacote local de tradução (#191) e devolve o nome dela.
+    ///
+    /// Formatos aceitos (sem rede, validação de integridade/contagem):
+    /// - objeto `{"nome": "...", "versiculos": [{"livro_id": 1, "capitulo": 1,
+    ///   "numero": 1, "texto": "..."}]}` (`abreviacao` no lugar de `livro_id`
+    ///   também vale);
+    /// - o formato do `KJA.json` embutido: lista de
+    ///   `{"abbrev": "Gn", "chapters": [["...", ...], ...]}`.
+    ///
+    /// O pacote precisa cobrir **todos** os versículos da tradução embutida,
+    /// sem duplicidades; arquivo inválido é recusado com erro claro e nada
+    /// é gravado. Reimportar o mesmo nome substitui o pacote anterior.
+    /// A tradução embutida continua sendo o padrão (`versao_biblia` só muda
+    /// quando o usuário escolhe o pacote em Configurações).
+    pub fn importar_pacote_traducao(&self, caminho: &Path) -> Result<String> {
+        let tamanho = std::fs::metadata(caminho)?.len();
+        if tamanho > LIMITE_IMPORTACAO_BYTES {
+            return Err(BibliaError::Outro(format!(
+                "pacote de tradução muito grande ({tamanho} bytes; máximo {LIMITE_IMPORTACAO_BYTES})"
+            )));
+        }
+        let conteudo = std::fs::read_to_string(caminho)?;
+        let documento: Value = serde_json::from_str(&conteudo).map_err(|e| {
+            BibliaError::Outro(format!("pacote de tradução inválido: JSON ilegível ({e})"))
+        })?;
+
+        // Mapa abreviação (normalizada) → livro_id.
+        let mut por_abrev: HashMap<String, i64> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT id, abreviacao FROM livros")?;
+            let linhas =
+                stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for linha in linhas {
+                let (id, abrev) = linha?;
+                por_abrev.insert(normalizar(&abrev), id);
+            }
+        }
+        let resolver_livro = |obj: &serde_json::Map<String, Value>| -> Result<i64> {
+            if let Some(id) = obj.get("livro_id").and_then(Value::as_i64) {
+                return Ok(id);
+            }
+            if let Some(abrev) = obj
+                .get("abreviacao")
+                .or_else(|| obj.get("abbrev"))
+                .and_then(Value::as_str)
+            {
+                return por_abrev.get(&normalizar(abrev)).copied().ok_or_else(|| {
+                    BibliaError::Outro(format!(
+                        "pacote de tradução inválido: livro '{abrev}' desconhecido"
+                    ))
+                });
+            }
+            Err(BibliaError::Outro(
+                "pacote de tradução inválido: versículo sem livro_id/abreviacao".into(),
+            ))
+        };
+
+        let mut nome: Option<String> = None;
+        let mut entradas: std::collections::BTreeMap<(i64, i32, i32), String> =
+            std::collections::BTreeMap::new();
+        let inserir = |livro_id: i64,
+                       capitulo: i32,
+                       numero: i32,
+                       texto: &str,
+                       entradas: &mut std::collections::BTreeMap<(i64, i32, i32), String>|
+         -> Result<()> {
+            let texto = texto.trim();
+            if texto.is_empty() {
+                return Err(BibliaError::Outro(format!(
+                    "pacote de tradução inválido: texto vazio em livro {livro_id}, capítulo {capitulo}, versículo {numero}"
+                )));
+            }
+            if entradas
+                .insert((livro_id, capitulo, numero), texto.to_string())
+                .is_some()
+            {
+                return Err(BibliaError::Outro(format!(
+                    "pacote de tradução inválido: versículo duplicado (livro {livro_id}, capítulo {capitulo}, versículo {numero})"
+                )));
+            }
+            Ok(())
+        };
+
+        match &documento {
+            Value::Object(obj) => {
+                nome = obj
+                    .get("nome")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string);
+                let lista = obj
+                    .get("versiculos")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        BibliaError::Outro(
+                            "pacote de tradução inválido: esperado objeto com 'nome' e lista 'versiculos'".into(),
+                        )
+                    })?;
+                for (i, item) in lista.iter().enumerate() {
+                    let Some(o) = item.as_object() else {
+                        return Err(BibliaError::Outro(format!(
+                            "pacote de tradução inválido: versiculos[{i}] não é um objeto"
+                        )));
+                    };
+                    let livro_id = resolver_livro(o)?;
+                    let capitulo = o.get("capitulo").and_then(Value::as_i64).ok_or_else(|| {
+                        BibliaError::Outro(format!(
+                            "pacote de tradução inválido: versiculos[{i}] sem capítulo"
+                        ))
+                    })? as i32;
+                    let numero = o.get("numero").and_then(Value::as_i64).ok_or_else(|| {
+                        BibliaError::Outro(format!(
+                            "pacote de tradução inválido: versiculos[{i}] sem número"
+                        ))
+                    })? as i32;
+                    let texto = o.get("texto").and_then(Value::as_str).ok_or_else(|| {
+                        BibliaError::Outro(format!(
+                            "pacote de tradução inválido: versiculos[{i}] sem texto"
+                        ))
+                    })?;
+                    inserir(livro_id, capitulo, numero, texto, &mut entradas)?;
+                }
+            }
+            Value::Array(livros) => {
+                for livro in livros {
+                    let Some(o) = livro.as_object() else {
+                        return Err(BibliaError::Outro(
+                            "pacote de tradução inválido: livro não é um objeto".into(),
+                        ));
+                    };
+                    let livro_id = resolver_livro(o)?;
+                    let capitulos =
+                        o.get("chapters").and_then(Value::as_array).ok_or_else(|| {
+                            BibliaError::Outro(
+                                "pacote de tradução inválido: livro sem 'chapters'".into(),
+                            )
+                        })?;
+                    for (ci, capitulo) in capitulos.iter().enumerate() {
+                        let Some(versos) = capitulo.as_array() else {
+                            return Err(BibliaError::Outro(format!(
+                                "pacote de tradução inválido: capítulo {} do livro {livro_id} não é uma lista",
+                                ci + 1
+                            )));
+                        };
+                        for (vi, verso) in versos.iter().enumerate() {
+                            let Some(texto) = verso.as_str() else {
+                                return Err(BibliaError::Outro(format!(
+                                    "pacote de tradução inválido: versículo {} do capítulo {} do livro {livro_id} não é texto",
+                                    vi + 1,
+                                    ci + 1
+                                )));
+                            };
+                            inserir(
+                                livro_id,
+                                (ci + 1) as i32,
+                                (vi + 1) as i32,
+                                texto,
+                                &mut entradas,
+                            )?;
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(BibliaError::Outro(
+                    "pacote de tradução inválido: esperado objeto com 'versiculos' ou lista de livros (formato KJA)".into(),
+                ));
+            }
+        }
+
+        let nome = nome
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                caminho
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| {
+                BibliaError::Outro(
+                    "pacote de tradução inválido: sem nome (campo 'nome' ou nome do arquivo)"
+                        .into(),
+                )
+            })?;
+
+        // Integridade/contagem: cobertura exata dos versículos embutidos.
+        let esperados: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM versiculos", [], |r| r.get(0))?;
+        if entradas.len() as i64 != esperados {
+            return Err(BibliaError::Outro(format!(
+                "pacote de tradução inválido: {nome} tem {} versículos, mas são esperados {esperados} (cobertura completa, sem duplicidades)",
+                entradas.len()
+            )));
+        }
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT livro_id, capitulo, numero FROM versiculos")?;
+            let linhas = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i32>(1)?,
+                    r.get::<_, i32>(2)?,
+                ))
+            })?;
+            for linha in linhas {
+                let chave = linha?;
+                if !entradas.contains_key(&chave) {
+                    return Err(BibliaError::Outro(format!(
+                        "pacote de tradução inválido: falta o versículo livro {}, capítulo {}, versículo {}",
+                        chave.0, chave.1, chave.2
+                    )));
+                }
+            }
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO traducoes (nome) VALUES (?1)",
+            params![nome],
+        )?;
+        let traducao_id: i64 = tx.query_row(
+            "SELECT id FROM traducoes WHERE nome = ?1",
+            params![nome],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "DELETE FROM versiculos_traducao WHERE traducao_id = ?1",
+            params![traducao_id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO versiculos_traducao (traducao_id, livro_id, capitulo, numero, texto) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for ((livro_id, capitulo, numero), texto) in &entradas {
+                stmt.execute(params![traducao_id, livro_id, capitulo, numero, texto])?;
+            }
+        }
+        tx.commit()?;
+        Ok(nome)
     }
 
     /// Devolve o versículo e o nome do livro.
@@ -1653,6 +1959,22 @@ impl SqliteBibliaService {
         Ok(())
     }
 
+    /// Capítulos já lidos de um livro (#178: indicador no seletor de livros).
+    pub fn capitulos_lidos_do_livro(
+        &self,
+        livro_id: i64,
+    ) -> Result<std::collections::HashSet<i32>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT capitulo FROM capitulos_lidos WHERE livro_id = ?1 ORDER BY capitulo",
+        )?;
+        let linhas = stmt.query_map(params![livro_id], |r| r.get::<_, i32>(0))?;
+        let mut lidos = std::collections::HashSet::new();
+        for linha in linhas {
+            lidos.insert(linha?);
+        }
+        Ok(lidos)
+    }
+
     /// `true` se o capítulo foi marcado como lido (#90).
     pub fn capitulo_lido(&self, livro_id: i64, capitulo: i32) -> Result<bool> {
         let existe: i64 = self.conn.query_row(
@@ -2429,6 +2751,14 @@ impl SqliteBibliaService {
         Ok(linhas.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Apaga todo o tempo de leitura registrado (#180, privacidade).
+    ///
+    /// Quem chama invalida o cache da tela Início (cartão semanal).
+    pub fn descartar_tempo_leitura(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM tempo_leitura_dia", [])?;
+        Ok(())
+    }
+
     /// Versículo determinístico do dia (#22).
     ///
     /// O dia do ano escolhe primeiro um dos 66 livros e depois um versículo
@@ -2655,6 +2985,21 @@ impl SqliteBibliaService {
             linhas.collect::<std::result::Result<Vec<_>, _>>()?
         };
 
+        // #173: tempo de leitura por dia (schema v6) viaja no export.
+        let tempo_leitura: serde_json::Map<String, Value> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT dia, segundos FROM tempo_leitura_dia ORDER BY dia")?;
+            let linhas =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut mapa = serde_json::Map::new();
+            for linha in linhas {
+                let (dia, segundos) = linha?;
+                mapa.insert(dia, json!(segundos));
+            }
+            mapa
+        };
+
         let cfg = self.configuracoes()?;
         let documento = json!({
             "schema_versao": VERSAO_EXPORTACAO,
@@ -2664,6 +3009,7 @@ impl SqliteBibliaService {
             "historico": historico,
             "historico_versiculos": historico_versiculos,
             "capitulos_lidos": capitulos_lidos,
+            "tempo_leitura": tempo_leitura,
             "marcadores_trecho": self.exportar_marcadores_trecho()?,
             "planos_leitura": self.exportar_planos()?,
             "configuracoes": {
@@ -2958,6 +3304,14 @@ impl SqliteBibliaService {
     /// em uma única transação, com rollback em qualquer erro. O texto
     /// bíblico nunca é apagado.
     pub fn importar(&self, caminho: &Path) -> Result<()> {
+        self.importar_seletivo(caminho, &ImportacaoOpcoes::tudo())
+    }
+
+    /// Importação seletiva (#188): só as seções marcadas em `opcoes` são
+    /// substituídas; as demais ficam intactas. Tudo marcado equivale a
+    /// [`Self::importar`]. A transação é única: erro em qualquer seção
+    /// marcada reverte todas (rollback por seção/importação).
+    pub fn importar_seletivo(&self, caminho: &Path, opcoes: &ImportacaoOpcoes) -> Result<()> {
         // #159: recusar arquivos gigantes antes de ler tudo para a memória.
         let tamanho = std::fs::metadata(caminho)?.len();
         if tamanho > LIMITE_IMPORTACAO_BYTES {
@@ -2979,206 +3333,228 @@ impl SqliteBibliaService {
         }
 
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM favorito_tags", [])?;
-        tx.execute("DELETE FROM favoritos", [])?;
-        tx.execute("DELETE FROM tags", [])?;
-        tx.execute("DELETE FROM anotacoes", [])?;
-        tx.execute("DELETE FROM historico_leitura", [])?;
-        tx.execute("DELETE FROM historico_versiculos", [])?;
-        tx.execute("DELETE FROM marcadores_trecho", [])?;
+        // #188: só limpa as seções marcadas; importar tudo limpa como antes
+        // (inclusive a tabela compartilhada de tags).
+        if opcoes.favoritos && opcoes.anotacoes {
+            tx.execute("DELETE FROM favorito_tags", [])?;
+            tx.execute("DELETE FROM anotacao_tags", [])?;
+            tx.execute("DELETE FROM tags", [])?;
+        } else if opcoes.favoritos {
+            tx.execute("DELETE FROM favorito_tags", [])?;
+        } else if opcoes.anotacoes {
+            tx.execute("DELETE FROM anotacao_tags", [])?;
+        }
+        if opcoes.favoritos {
+            tx.execute("DELETE FROM favoritos", [])?;
+        }
+        if opcoes.anotacoes {
+            tx.execute("DELETE FROM anotacoes", [])?;
+            tx.execute("DELETE FROM marcadores_trecho", [])?;
+        }
+        if opcoes.historico {
+            tx.execute("DELETE FROM historico_leitura", [])?;
+            tx.execute("DELETE FROM historico_versiculos", [])?;
+        }
 
-        for (i, item) in lista(&documento, "favoritos")?.iter().enumerate() {
-            let ctx = format!("favoritos[{i}]");
-            let obj = item
-                .as_object()
-                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
-            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
-            existe_versiculo(&tx, versiculo_id, &ctx)?;
-            let cor = obj
-                .get("cor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|c| !c.is_empty());
-            tx.execute(
-                "INSERT OR REPLACE INTO favoritos (id, versiculo_id, criado_em, cor) \
+        if opcoes.favoritos {
+            for (i, item) in lista(&documento, "favoritos")?.iter().enumerate() {
+                let ctx = format!("favoritos[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+                existe_versiculo(&tx, versiculo_id, &ctx)?;
+                let cor = obj
+                    .get("cor")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty());
+                tx.execute(
+                    "INSERT OR REPLACE INTO favoritos (id, versiculo_id, criado_em, cor) \
                  VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP), ?4)",
-                params![
-                    obj.get("id").and_then(Value::as_i64),
-                    versiculo_id,
-                    obj.get("criado_em").and_then(Value::as_str),
-                    cor,
-                ],
-            )?;
-            let favorito_id = tx.last_insert_rowid();
-            // Tags: aceita lista de strings; ausente em exports v1 => sem tags.
-            if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
-                for tag in tags {
-                    let Some(tag) = tag.as_str() else { continue };
-                    let tag = tag.trim();
-                    if tag.is_empty() {
-                        continue;
-                    }
-                    tx.execute(
-                        "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
-                        params![tag],
-                    )?;
-                    let tag_id: i64 = tx.query_row(
-                        "SELECT id FROM tags WHERE nome = ?1 COLLATE NOCASE",
-                        params![tag],
-                        |r| r.get(0),
-                    )?;
-                    tx.execute(
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        versiculo_id,
+                        obj.get("criado_em").and_then(Value::as_str),
+                        cor,
+                    ],
+                )?;
+                let favorito_id = tx.last_insert_rowid();
+                // Tags: aceita lista de strings; ausente em exports v1 => sem tags.
+                if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+                    for tag in tags {
+                        let Some(tag) = tag.as_str() else { continue };
+                        let tag = tag.trim();
+                        if tag.is_empty() {
+                            continue;
+                        }
+                        tx.execute(
+                            "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+                            params![tag],
+                        )?;
+                        let tag_id: i64 = tx.query_row(
+                            "SELECT id FROM tags WHERE nome = ?1 COLLATE NOCASE",
+                            params![tag],
+                            |r| r.get(0),
+                        )?;
+                        tx.execute(
                         "INSERT OR IGNORE INTO favorito_tags (favorito_id, tag_id) VALUES (?1, ?2)",
                         params![favorito_id, tag_id],
                     )?;
+                    }
                 }
             }
-        }
+        } // opcoes.favoritos
 
-        for (i, item) in lista(&documento, "anotacoes")?.iter().enumerate() {
-            let ctx = format!("anotacoes[{i}]");
-            let obj = item
-                .as_object()
-                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
-            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
-            existe_versiculo(&tx, versiculo_id, &ctx)?;
-            let titulo = campo_texto(obj, "titulo", &ctx)?;
-            let conteudo = campo_texto(obj, "conteudo", &ctx)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO anotacoes \
+        if opcoes.anotacoes {
+            for (i, item) in lista(&documento, "anotacoes")?.iter().enumerate() {
+                let ctx = format!("anotacoes[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+                existe_versiculo(&tx, versiculo_id, &ctx)?;
+                let titulo = campo_texto(obj, "titulo", &ctx)?;
+                let conteudo = campo_texto(obj, "conteudo", &ctx)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO anotacoes \
                  (id, versiculo_id, titulo, conteudo, criado_em, atualizado_em) \
                  VALUES (?1, ?2, ?3, ?4, COALESCE(?5, CURRENT_TIMESTAMP), \
                  COALESCE(?6, CURRENT_TIMESTAMP))",
-                params![
-                    obj.get("id").and_then(Value::as_i64),
-                    versiculo_id,
-                    titulo,
-                    conteudo,
-                    obj.get("criado_em").and_then(Value::as_str),
-                    obj.get("atualizado_em").and_then(Value::as_str),
-                ],
-            )?;
-            // #103: tags opcionais (retrocompatível com exports antigos).
-            let anotacao_id = tx.last_insert_rowid();
-            if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
-                for tag in tags.iter().filter_map(Value::as_str) {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
-                        params![tag],
-                    )?;
-                    tx.execute(
-                        "INSERT OR IGNORE INTO anotacao_tags (anotacao_id, tag_id) \
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        versiculo_id,
+                        titulo,
+                        conteudo,
+                        obj.get("criado_em").and_then(Value::as_str),
+                        obj.get("atualizado_em").and_then(Value::as_str),
+                    ],
+                )?;
+                // #103: tags opcionais (retrocompatível com exports antigos).
+                let anotacao_id = tx.last_insert_rowid();
+                if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+                    for tag in tags.iter().filter_map(Value::as_str) {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO tags (nome) VALUES (?1)",
+                            params![tag],
+                        )?;
+                        tx.execute(
+                            "INSERT OR IGNORE INTO anotacao_tags (anotacao_id, tag_id) \
                          SELECT ?1, id FROM tags WHERE nome = ?2 COLLATE NOCASE",
-                        params![anotacao_id, tag],
-                    )?;
+                            params![anotacao_id, tag],
+                        )?;
+                    }
                 }
             }
-        }
 
-        // #108: marcadores por trecho; ausente em exports antigos => nenhum.
-        for (i, item) in lista(&documento, "marcadores_trecho")?.iter().enumerate() {
-            let ctx = format!("marcadores_trecho[{i}]");
-            let obj = item
-                .as_object()
-                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
-            let livro_id = campo_id(obj, "livro_id", &ctx)?;
-            let capitulo = campo_id(obj, "capitulo", &ctx)?;
-            let inicio = campo_id(obj, "versiculo_inicio", &ctx)?;
-            let fim = campo_id(obj, "versiculo_fim", &ctx)?;
-            if capitulo < 1 || inicio < 1 || fim < inicio {
-                return Err(BibliaError::Outro(format!(
-                    "{ctx}: intervalo inválido {inicio}–{fim} no capítulo {capitulo}"
-                )));
-            }
-            let existe: i64 = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
-                params![livro_id],
-                |r| r.get(0),
-            )?;
-            if existe == 0 {
-                return Err(BibliaError::Outro(format!(
-                    "{ctx}: livro {livro_id} não existe"
-                )));
-            }
-            let cor = obj
-                .get("cor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|c| !c.is_empty());
-            let nota = obj.get("nota").and_then(Value::as_str).unwrap_or("");
-            tx.execute(
-                "INSERT OR REPLACE INTO marcadores_trecho \
+            // #108: marcadores por trecho; ausente em exports antigos => nenhum.
+            for (i, item) in lista(&documento, "marcadores_trecho")?.iter().enumerate() {
+                let ctx = format!("marcadores_trecho[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let livro_id = campo_id(obj, "livro_id", &ctx)?;
+                let capitulo = campo_id(obj, "capitulo", &ctx)?;
+                let inicio = campo_id(obj, "versiculo_inicio", &ctx)?;
+                let fim = campo_id(obj, "versiculo_fim", &ctx)?;
+                if capitulo < 1 || inicio < 1 || fim < inicio {
+                    return Err(BibliaError::Outro(format!(
+                        "{ctx}: intervalo inválido {inicio}–{fim} no capítulo {capitulo}"
+                    )));
+                }
+                let existe: i64 = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                    params![livro_id],
+                    |r| r.get(0),
+                )?;
+                if existe == 0 {
+                    return Err(BibliaError::Outro(format!(
+                        "{ctx}: livro {livro_id} não existe"
+                    )));
+                }
+                let cor = obj
+                    .get("cor")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty());
+                let nota = obj.get("nota").and_then(Value::as_str).unwrap_or("");
+                tx.execute(
+                    "INSERT OR REPLACE INTO marcadores_trecho \
                  (id, livro_id, capitulo, versiculo_inicio, versiculo_fim, cor, nota, criado_em) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, CURRENT_TIMESTAMP))",
-                params![
-                    obj.get("id").and_then(Value::as_i64),
-                    livro_id,
-                    capitulo,
-                    inicio,
-                    fim,
-                    cor,
-                    nota,
-                    obj.get("criado_em").and_then(Value::as_str),
-                ],
-            )?;
-        }
-
-        for (i, item) in lista(&documento, "historico")?.iter().enumerate() {
-            let ctx = format!("historico[{i}]");
-            let obj = item
-                .as_object()
-                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
-            let livro_id = campo_id(obj, "livro_id", &ctx)?;
-            let capitulo = campo_id(obj, "capitulo", &ctx)?;
-            let existe: i64 = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
-                params![livro_id],
-                |r| r.get(0),
-            )?;
-            if existe == 0 {
-                return Err(BibliaError::Outro(format!(
-                    "{ctx}: livro {livro_id} não existe"
-                )));
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        livro_id,
+                        capitulo,
+                        inicio,
+                        fim,
+                        cor,
+                        nota,
+                        obj.get("criado_em").and_then(Value::as_str),
+                    ],
+                )?;
             }
-            tx.execute(
-                "INSERT OR REPLACE INTO historico_leitura \
+        } // opcoes.anotacoes (+ marcadores por trecho)
+
+        if opcoes.historico {
+            for (i, item) in lista(&documento, "historico")?.iter().enumerate() {
+                let ctx = format!("historico[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let livro_id = campo_id(obj, "livro_id", &ctx)?;
+                let capitulo = campo_id(obj, "capitulo", &ctx)?;
+                let existe: i64 = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM livros WHERE id = ?1)",
+                    params![livro_id],
+                    |r| r.get(0),
+                )?;
+                if existe == 0 {
+                    return Err(BibliaError::Outro(format!(
+                        "{ctx}: livro {livro_id} não existe"
+                    )));
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO historico_leitura \
                  (id, livro_id, capitulo, acessado_em) \
                  VALUES (?1, ?2, ?3, COALESCE(?4, CURRENT_TIMESTAMP))",
-                params![
-                    obj.get("id").and_then(Value::as_i64),
-                    livro_id,
-                    capitulo,
-                    obj.get("acessado_em").and_then(Value::as_str),
-                ],
-            )?;
-        }
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        livro_id,
+                        capitulo,
+                        obj.get("acessado_em").and_then(Value::as_str),
+                    ],
+                )?;
+            }
 
-        for (i, item) in lista(&documento, "historico_versiculos")?
-            .iter()
-            .enumerate()
-        {
-            let ctx = format!("historico_versiculos[{i}]");
-            let obj = item
-                .as_object()
-                .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
-            let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
-            existe_versiculo(&tx, versiculo_id, &ctx)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO historico_versiculos \
+            for (i, item) in lista(&documento, "historico_versiculos")?
+                .iter()
+                .enumerate()
+            {
+                let ctx = format!("historico_versiculos[{i}]");
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| BibliaError::Outro(format!("{ctx}: esperado um objeto")))?;
+                let versiculo_id = campo_id(obj, "versiculo_id", &ctx)?;
+                existe_versiculo(&tx, versiculo_id, &ctx)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO historico_versiculos \
                  (id, versiculo_id, acessado_em) \
                  VALUES (?1, ?2, COALESCE(?3, CURRENT_TIMESTAMP))",
-                params![
-                    obj.get("id").and_then(Value::as_i64),
-                    versiculo_id,
-                    obj.get("acessado_em").and_then(Value::as_str),
-                ],
-            )?;
-        }
+                    params![
+                        obj.get("id").and_then(Value::as_i64),
+                        versiculo_id,
+                        obj.get("acessado_em").and_then(Value::as_str),
+                    ],
+                )?;
+            }
+        } // opcoes.historico
 
         // #120: capítulos lidos; ausente em exports antigos => mantém os atuais.
-        if documento
-            .get("capitulos_lidos")
-            .is_some_and(|v| !v.is_null())
+        if opcoes.capitulos_lidos
+            && documento
+                .get("capitulos_lidos")
+                .is_some_and(|v| !v.is_null())
         {
             tx.execute("DELETE FROM capitulos_lidos", [])?;
             for (i, item) in lista(&documento, "capitulos_lidos")?.iter().enumerate() {
@@ -3207,9 +3583,10 @@ impl SqliteBibliaService {
 
         // Planos de leitura (#59): só substitui se a chave estiver presente
         // (retrocompat: exports v1 não têm `planos_leitura`).
-        if documento
-            .get("planos_leitura")
-            .is_some_and(|v| !v.is_null())
+        if opcoes.planos
+            && documento
+                .get("planos_leitura")
+                .is_some_and(|v| !v.is_null())
         {
             tx.execute("DELETE FROM plano_progresso", [])?;
             tx.execute("DELETE FROM plano_itens", [])?;
@@ -3300,26 +3677,79 @@ impl SqliteBibliaService {
             }
         }
 
-        if let Some(config) = documento.get("configuracoes") {
-            let config = config.as_object().ok_or_else(|| {
-                BibliaError::Outro("campo 'configuracoes' deve ser um objeto".into())
-            })?;
-            for (chave, valor) in config {
-                let texto = match valor {
-                    Value::String(s) => s.clone(),
-                    Value::Bool(b) => b.to_string(),
-                    Value::Number(n) => n.to_string(),
-                    Value::Null => continue,
-                    _ => {
-                        return Err(BibliaError::Outro(format!(
-                            "configuracoes.{chave}: valor escalar esperado"
-                        )))
+        // #173: tempo de leitura; ausente em exports antigos => mantém o atual.
+        if opcoes.tempo_leitura {
+            if let Some(tempo) = documento.get("tempo_leitura").filter(|v| !v.is_null()) {
+                tx.execute("DELETE FROM tempo_leitura_dia", [])?;
+                match tempo {
+                    Value::Object(mapa) => {
+                        for (dia, segundos) in mapa {
+                            let Some(segundos) = segundos.as_i64() else {
+                                continue;
+                            };
+                            if segundos < 0 {
+                                continue;
+                            }
+                            tx.execute(
+                            "INSERT OR REPLACE INTO tempo_leitura_dia (dia, segundos) VALUES (?1, ?2)",
+                            params![dia, segundos],
+                        )?;
+                        }
                     }
-                };
-                tx.execute(
-                    "INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?1, ?2)",
-                    params![chave, texto],
-                )?;
+                    Value::Array(lista_tempo) => {
+                        for item in lista_tempo {
+                            let (Some(dia), Some(segundos)) = (
+                                item.get("dia").and_then(Value::as_str),
+                                item.get("segundos").and_then(Value::as_i64),
+                            ) else {
+                                continue;
+                            };
+                            if segundos < 0 {
+                                continue;
+                            }
+                            tx.execute(
+                            "INSERT OR REPLACE INTO tempo_leitura_dia (dia, segundos) VALUES (?1, ?2)",
+                            params![dia, segundos],
+                        )?;
+                        }
+                    }
+                    _ => {
+                        return Err(BibliaError::Outro(
+                            "campo 'tempo_leitura' deve ser um objeto dia → segundos".into(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        if opcoes.configuracoes {
+            if let Some(config) = documento.get("configuracoes") {
+                let config = config.as_object().ok_or_else(|| {
+                    BibliaError::Outro("campo 'configuracoes' deve ser um objeto".into())
+                })?;
+                for (chave, valor) in config {
+                    // #174: allowlist fechada — chave fora de `chaves_config`
+                    // é ignorada com registro, nunca gravada no banco.
+                    if !crate::data::models::chaves_config::permitida(chave) {
+                        eprintln!("importar: chave de configuração desconhecida ignorada: {chave}");
+                        continue;
+                    }
+                    let texto = match valor {
+                        Value::String(s) => s.clone(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Null => continue,
+                        _ => {
+                            return Err(BibliaError::Outro(format!(
+                                "configuracoes.{chave}: valor escalar esperado"
+                            )))
+                        }
+                    };
+                    tx.execute(
+                        "INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?1, ?2)",
+                        params![chave, texto],
+                    )?;
+                }
             }
         }
 
@@ -4589,7 +5019,14 @@ mod testes {
         let s = servico();
         let caminho = caminho_temp("invalido.json");
 
-        std::fs::write(&caminho, r#"{"schema_versao": 3, "favoritos": []}"#).unwrap();
+        std::fs::write(
+            &caminho,
+            format!(
+                r#"{{"schema_versao": {}, "favoritos": []}}"#,
+                VERSAO_EXPORTACAO + 1
+            ),
+        )
+        .unwrap();
         let erro = s.importar(&caminho).unwrap_err().to_string();
         assert!(erro.contains("versão"), "{erro}");
 
@@ -5808,6 +6245,229 @@ mod testes {
         s.marcar_concluido(plano, 1, 1, 1, false).unwrap();
         assert!(!s.capitulo_lido(1, 1).unwrap());
     }
+
+    /// #173: tempo de leitura viaja no export (schema v6, formato v3) e
+    /// exports antigos sem a chave mantêm o tempo atual.
+    #[test]
+    fn tempo_leitura_export_import_round_trip() {
+        let origem = servico();
+        origem.registrar_tempo_leitura(600).unwrap();
+        let caminho = caminho_temp("tempo-leitura.json");
+        origem.exportar(&caminho).unwrap();
+        let json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&caminho).unwrap()).unwrap();
+        assert_eq!(json["schema_versao"], VERSAO_EXPORTACAO);
+        assert!(
+            json["tempo_leitura"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|v| v.as_i64() == Some(600)),
+            "tempo_leitura deve sair no export: {json}"
+        );
+
+        let destino = servico();
+        destino.importar(&caminho).unwrap();
+        let dias = destino
+            .tempo_leitura_entre("2000-01-01", "2999-01-01")
+            .unwrap();
+        assert_eq!(dias.len(), 1);
+        assert_eq!(dias[0].1, 600);
+
+        // Export antigo (sem tempo_leitura): mantém o tempo atual.
+        let mut antigo = json.clone();
+        antigo.as_object_mut().unwrap().remove("tempo_leitura");
+        let caminho_antigo = caminho_temp("sem-tempo.json");
+        std::fs::write(&caminho_antigo, antigo.to_string()).unwrap();
+        destino.registrar_tempo_leitura(120).unwrap();
+        destino.importar(&caminho_antigo).unwrap();
+        let dias = destino
+            .tempo_leitura_entre("2000-01-01", "2999-01-01")
+            .unwrap();
+        assert_eq!(dias[0].1, 720);
+
+        remover_temp(&caminho);
+        remover_temp(&caminho_antigo);
+    }
+
+    /// #174: chave de configuração fora da allowlist não é persistida;
+    /// chave conhecida persiste.
+    #[test]
+    fn importar_chave_desconhecida_nao_persiste() {
+        let s = servico();
+        let caminho = caminho_temp("allowlist.json");
+        std::fs::write(
+            &caminho,
+            json!({
+                "schema_versao": 1,
+                "configuracoes": {"tema": "escuro", "chave_lixo": "x", "outra": 42}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s.importar(&caminho).unwrap();
+        assert_eq!(s.configuracoes().unwrap().tema, Tema::Escuro);
+        for chave in ["chave_lixo", "outra"] {
+            let existe: i64 = s
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM configuracoes WHERE chave = ?1",
+                    params![chave],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(existe, 0, "chave {chave} não deveria ser persistida");
+        }
+        remover_temp(&caminho);
+    }
+
+    /// #188: importação seletiva só toca nas seções marcadas.
+    #[test]
+    fn importar_seletivo_so_anotacoes() {
+        let origem = servico();
+        origem.toggle_favorito(10).unwrap();
+        origem
+            .salvar_anotacao(3, "Estudo", "Só esta seção viaja")
+            .unwrap();
+        let caminho = caminho_temp("seletivo.json");
+        origem.exportar(&caminho).unwrap();
+
+        let destino = servico();
+        destino.toggle_favorito(99).unwrap();
+        destino
+            .importar_seletivo(
+                &caminho,
+                &ImportacaoOpcoes {
+                    favoritos: false,
+                    anotacoes: true,
+                    planos: false,
+                    tempo_leitura: false,
+                    configuracoes: false,
+                    historico: false,
+                    capitulos_lidos: false,
+                },
+            )
+            .unwrap();
+        // Favoritos intactos (continua o 99, não o 10 da origem).
+        let favoritos = destino.favoritos().unwrap();
+        assert_eq!(favoritos.len(), 1);
+        assert_eq!(favoritos[0].versiculo_id, 99);
+        // Anotações substituídas pela origem.
+        assert_eq!(destino.anotacoes().unwrap()[0].titulo, "Estudo");
+        remover_temp(&caminho);
+    }
+
+    /// #180 (serviço): descartar zera os dias registrados.
+    #[test]
+    fn descartar_tempo_leitura_zera() {
+        let s = servico();
+        s.registrar_tempo_leitura(300).unwrap();
+        assert_eq!(
+            s.tempo_leitura_entre("2000-01-01", "2999-01-01")
+                .unwrap()
+                .len(),
+            1
+        );
+        s.descartar_tempo_leitura().unwrap();
+        assert!(s
+            .tempo_leitura_entre("2000-01-01", "2999-01-01")
+            .unwrap()
+            .is_empty());
+    }
+
+    /// #178 (serviço): capítulos lidos por livro para o seletor.
+    #[test]
+    fn capitulos_lidos_do_livro_lista() {
+        let s = servico();
+        s.marcar_capitulo_lido(1, 1, true).unwrap();
+        s.marcar_capitulo_lido(1, 2, true).unwrap();
+        s.marcar_capitulo_lido(2, 1, true).unwrap();
+        let lidos = s.capitulos_lidos_do_livro(1).unwrap();
+        assert!(lidos.contains(&1) && lidos.contains(&2) && lidos.len() == 2);
+    }
+
+    /// #191: pacote de tradução completo importa, vira opção selecionável
+    /// e muda o texto lido; pacote incompleto é recusado sem gravar nada.
+    #[test]
+    fn pacote_traducao_importa_e_recusa_invalido() {
+        let s = servico();
+        assert!(s.traducoes_importadas().unwrap().is_empty());
+        assert_eq!(
+            s.versiculos(1, 1).unwrap()[0].texto,
+            "No princípio, Deus criou os céus e a terra."
+        );
+
+        // Monta um pacote completo a partir da embutida, com prefixo.
+        let versos: Vec<Value> = {
+            let mut stmt = s
+                .conn
+                .prepare(
+                    "SELECT livro_id, capitulo, numero, texto FROM versiculos \
+                     ORDER BY livro_id, capitulo, numero",
+                )
+                .unwrap();
+            let linhas = stmt
+                .query_map([], |r| {
+                    Ok(json!({
+                        "livro_id": r.get::<_, i64>(0)?,
+                        "capitulo": r.get::<_, i32>(1)?,
+                        "numero": r.get::<_, i32>(2)?,
+                        "texto": format!("T {}", r.get::<_, String>(3)?),
+                    }))
+                })
+                .unwrap();
+            linhas.collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        let caminho = caminho_temp("ara.json");
+        std::fs::write(
+            &caminho,
+            json!({"nome": "Almeida Teste", "versiculos": versos}).to_string(),
+        )
+        .unwrap();
+        let nome = s.importar_pacote_traducao(&caminho).unwrap();
+        assert_eq!(nome, "Almeida Teste");
+        let importadas = s.traducoes_importadas().unwrap();
+        assert_eq!(importadas.len(), 1);
+        assert_eq!(importadas[0].nome, "Almeida Teste");
+
+        // Embutida continua padrão até selecionar o pacote.
+        assert!(s.versiculos(1, 1).unwrap()[0]
+            .texto
+            .starts_with("No princípio"));
+        s.set_configuracao(
+            crate::data::models::chaves_config::VERSAO_BIBLIA,
+            "Almeida Teste",
+        )
+        .unwrap();
+        assert!(s.versiculos(1, 1).unwrap()[0]
+            .texto
+            .starts_with("T No princípio"));
+        s.set_configuracao(
+            crate::data::models::chaves_config::VERSAO_BIBLIA,
+            VERSAO_BIBLIA_PADRAO,
+        )
+        .unwrap();
+
+        // Incompleto: recusado, nada muda.
+        let caminho_ruim = caminho_temp("ruim.json");
+        std::fs::write(
+            &caminho_ruim,
+            json!({"nome": "Quebrada", "versiculos": [{"livro_id": 1, "capitulo": 1, "numero": 1, "texto": "só um"}]}).to_string(),
+        )
+        .unwrap();
+        let erro = s.importar_pacote_traducao(&caminho_ruim).unwrap_err();
+        assert!(erro.to_string().contains("inválido"), "{erro}");
+        assert_eq!(s.traducoes_importadas().unwrap().len(), 1);
+
+        // JSON ilegível também é recusado com erro claro.
+        let caminho_lixo = caminho_temp("lixo.json");
+        std::fs::write(&caminho_lixo, "não é json").unwrap();
+        assert!(s.importar_pacote_traducao(&caminho_lixo).is_err());
+
+        remover_temp(&caminho);
+        remover_temp(&caminho_ruim);
+        remover_temp(&caminho_lixo);
+    }
 }
 
 /// #96: índice FTS das anotações (título/conteúdo), com triggers e carga.
@@ -5979,6 +6639,28 @@ CREATE TABLE IF NOT EXISTS tempo_leitura_dia (
 
 fn migrar_v5_para_v6(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_V6_SQL)?;
+    Ok(())
+}
+
+/// Schema v7 (#191): traduções opcionais importadas como pacote local.
+const SCHEMA_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS traducoes (
+    id INTEGER PRIMARY KEY,
+    nome TEXT NOT NULL UNIQUE,
+    criado_em DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS versiculos_traducao (
+    traducao_id INTEGER NOT NULL REFERENCES traducoes(id),
+    livro_id INTEGER NOT NULL REFERENCES livros(id),
+    capitulo INTEGER NOT NULL,
+    numero INTEGER NOT NULL,
+    texto TEXT NOT NULL,
+    PRIMARY KEY (traducao_id, livro_id, capitulo, numero)
+);
+"#;
+
+fn migrar_v6_para_v7(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_V7_SQL)?;
     Ok(())
 }
 

@@ -8,14 +8,19 @@ use std::fmt;
 /// Versão do formato JSON usado por `exportar()`/`importar()`.
 ///
 /// Exports antigos não traziam chave de versão e são lidos como versão 1.
-pub const VERSAO_EXPORTACAO: u32 = 2;
+/// Versão 3 (#173): inclui `tempo_leitura` (dia → segundos).
+pub const VERSAO_EXPORTACAO: u32 = 3;
 
 /// Versão atual do schema SQLite (`PRAGMA user_version`).
 ///
 /// Versão 1: schema original. Versão 2 (issues #58/#59): `favoritos.cor`,
 /// `tags`, `favorito_tags`, `planos_leitura`, `plano_itens`, `plano_progresso`.
 /// Versão 6 (#155): `tempo_leitura_dia` (minutos de leitura por dia).
-pub const VERSAO_SCHEMA: i32 = 6;
+/// Versão 7 (#191): `traducoes` + `versiculos_traducao` (pacotes opcionais).
+pub const VERSAO_SCHEMA: i32 = 7;
+
+/// Nome da tradução embutida (padrão; #191).
+pub const VERSAO_BIBLIA_PADRAO: &str = "King James em Português";
 
 /// Nomes das chaves da tabela `configuracoes` (#150: fonte única — nada de
 /// literais soltos nos pontos de leitura/escrita).
@@ -39,6 +44,81 @@ pub mod chaves_config {
     /// Aliases legados aceitos na leitura (bancos antigos).
     pub const LEGADO_FAMILIA: &str = "familia";
     pub const LEGADO_MOSTRAR_NUMEROS: &str = "mostrar_numeros_versiculos";
+
+    /// Allowlist fechada para o import de configurações (#174): só estas
+    /// chaves (incl. os aliases legados de leitura) podem vir de um arquivo
+    /// importado; qualquer outra é ignorada com registro, nunca gravada.
+    pub const TODAS: &[&str] = &[
+        TEMA,
+        TAMANHO_FONTE,
+        FAMILIA_FONTE,
+        MOSTRAR_NUMEROS,
+        VERSAO_BIBLIA,
+        BACKUP_AUTOMATICO,
+        NOTIFICACAO_VERSICULO_DIA,
+        NOTIFICACAO_PLANO,
+        FORMATO_EXPORTACAO,
+        REDUCE_MOTION,
+        ESCALA_GLOBAL,
+        BUSCA_LIMITE,
+        BUSCA_ESCOPO,
+        ATALHO_PROXIMO_CAPITULO,
+        ATALHO_CAPITULO_ANTERIOR,
+        SIDEBAR_RECOLHIDA,
+        LEGADO_FAMILIA,
+        LEGADO_MOSTRAR_NUMEROS,
+    ];
+
+    /// `true` se `chave` está na allowlist de importação (#174).
+    pub fn permitida(chave: &str) -> bool {
+        TODAS.contains(&chave)
+    }
+}
+
+/// Seções substituíveis na importação seletiva (#188).
+///
+/// `importar()` usa `tudo()` (comportamento histórico); a confirmação de
+/// importação permite desmarcar seções — as não marcadas ficam intactas.
+/// `anotacoes` inclui os marcadores por trecho; `historico` inclui o
+/// histórico de capítulos e de versículos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportacaoOpcoes {
+    pub favoritos: bool,
+    pub anotacoes: bool,
+    pub planos: bool,
+    pub tempo_leitura: bool,
+    pub configuracoes: bool,
+    pub historico: bool,
+    pub capitulos_lidos: bool,
+}
+
+impl ImportacaoOpcoes {
+    /// Tudo marcado: equivale ao `importar()` completo (#188).
+    pub fn tudo() -> Self {
+        Self {
+            favoritos: true,
+            anotacoes: true,
+            planos: true,
+            tempo_leitura: true,
+            configuracoes: true,
+            historico: true,
+            capitulos_lidos: true,
+        }
+    }
+}
+
+impl Default for ImportacaoOpcoes {
+    fn default() -> Self {
+        Self::tudo()
+    }
+}
+
+/// Tradução opcional importada como pacote local (#191).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraducaoImportada {
+    pub id: i64,
+    pub nome: String,
+    pub criado_em: String,
 }
 
 /// Testamento bíblico. `as_str` usa exatamente os valores do `CHECK` do schema.
@@ -359,7 +439,7 @@ impl Default for Configuracoes {
             tamanho_fonte: TamanhoFonte::Media,
             familia_fonte: FamiliaFonte::Serif,
             mostrar_numeros: true,
-            versao_biblia: "King James em Português".to_string(),
+            versao_biblia: VERSAO_BIBLIA_PADRAO.to_string(),
             backup_automatico: true,
             notificacao_versiculo_dia: true,
             notificacao_plano: true,

@@ -401,3 +401,227 @@ fn kittest_sidebar_navega_para_planos() {
     harness.run();
     assert_eq!(harness.state().pagina, Pagina::Planos);
 }
+
+/// #190: anúncio de navegação/capítulo só na transição, sem repetição.
+#[test]
+fn anuncio_so_na_transicao_de_pagina_e_capitulo() {
+    let (_ctx, mut app) = app_de_teste();
+    assert_eq!(
+        crate::i18n::anuncio_capitulo("Gênesis", 1, 31),
+        "Gênesis 1, 31 versículos"
+    );
+    app.navegar(Pagina::Biblia);
+    assert_eq!(app.ultimo_anuncio_pagina, Some(Pagina::Biblia));
+    // Repetir a mesma página não muda o ponto de anúncio.
+    app.navegar(Pagina::Biblia);
+    assert_eq!(app.ultimo_anuncio_pagina, Some(Pagina::Biblia));
+
+    app.carregar_capitulo().expect("carregar capítulo");
+    let chave = (app.livros[app.livro_idx].id, app.capitulo);
+    assert_eq!(app.ultimo_anuncio_capitulo, Some(chave));
+    // Recarregar o mesmo capítulo não é nova transição.
+    app.carregar_capitulo().expect("recarregar capítulo");
+    assert_eq!(app.ultimo_anuncio_capitulo, Some(chave));
+}
+
+/// #182: setas ↑/↓ — sem seleção vão ao primeiro/último; com seleção
+/// param nos extremos (navegação completa só por teclado).
+#[test]
+fn atalhos_versiculo_primeiro_ultimo_e_extremos() {
+    use crate::app::proximo_versiculo_selecionado;
+    let numeros = [1, 2, 3];
+    assert_eq!(proximo_versiculo_selecionado(None, &numeros, true), Some(1));
+    assert_eq!(
+        proximo_versiculo_selecionado(None, &numeros, false),
+        Some(3)
+    );
+    assert_eq!(
+        proximo_versiculo_selecionado(Some(1), &numeros, true),
+        Some(2)
+    );
+    assert_eq!(
+        proximo_versiculo_selecionado(Some(3), &numeros, false),
+        Some(2)
+    );
+    assert_eq!(
+        proximo_versiculo_selecionado(Some(3), &numeros, true),
+        Some(3)
+    );
+    assert_eq!(
+        proximo_versiculo_selecionado(Some(1), &numeros, false),
+        Some(1)
+    );
+    assert_eq!(proximo_versiculo_selecionado(None, &[], true), None);
+}
+
+/// #175: centralizar destaca por ~3s; seleção/troca de capítulo limpa.
+#[test]
+fn destaque_centralizar_temporario_e_limpeza() {
+    use crate::app::destaque_ainda_ativo;
+    let agora = std::time::Instant::now();
+    assert!(destaque_ainda_ativo(agora, agora));
+    let depois = agora + std::time::Duration::from_secs(4);
+    assert!(!destaque_ainda_ativo(agora, depois));
+
+    let (_ctx, mut app) = app_de_teste();
+    app.navegar(Pagina::Biblia);
+    app.carregar_capitulo().expect("carregar capítulo");
+    app.versiculo_sel = Some(2);
+    app.centralizar_versiculo_selecionado();
+    assert_eq!(app.destaque_versiculo.map(|(n, _)| n), Some(2));
+    assert!(app.scroll_pendente);
+    // Trocar de capítulo limpa.
+    let livro_id = app.livros[app.livro_idx].id;
+    app.ir_para(livro_id, app.capitulo + 1, None);
+    assert!(app.destaque_versiculo.is_none());
+}
+
+/// #176: janela virtual segue a seleção em capítulo longo (Salmo 119).
+#[test]
+fn janela_virtual_acompanha_selecao() {
+    use crate::app::janela_ajustada;
+    assert_eq!(janela_ajustada(0, Some(100), 176), 60);
+    assert_eq!(janela_ajustada(60, Some(10), 176), 10);
+    assert_eq!(janela_ajustada(60, Some(80), 176), 60);
+    assert_eq!(janela_ajustada(0, None, 31), 0);
+    assert_eq!(janela_ajustada(5, None, 0), 0);
+
+    let (ctx, mut app) = app_de_teste();
+    let salmos = app
+        .livros
+        .iter()
+        .find(|l| l.nome == "Salmos")
+        .map(|l| l.id)
+        .expect("Salmos existe");
+    app.ir_para(salmos, 119, Some(176));
+    assert_eq!(app.versiculos.len(), 176);
+    desenhar(&ctx, &mut app, crate::ui::biblia::ui);
+    assert!(
+        app.ui.biblia_janela_inicio > 0,
+        "janela deveria ter avançado até o fim do capítulo longo"
+    );
+}
+
+/// #179: saltar de dia no plano só muda a visualização (sem progresso).
+#[test]
+fn plano_saltar_dia_sem_efeito_no_progresso() {
+    let (_ctx, mut app) = app_de_teste();
+    app.recarregar_planos();
+    let plano_id = app.ui.plano_sel.expect("plano selecionado");
+    let total = app
+        .ui
+        .planos
+        .iter()
+        .find(|p| p.id == plano_id)
+        .map(|p| p.total_dias)
+        .unwrap_or(0);
+    assert!(total >= 3, "plano precisa de dias para pular");
+    let antes = app.db.progresso(plano_id).unwrap().itens_concluidos;
+
+    app.ir_para_dia_plano(3);
+    assert_eq!(app.ui.plano_dia_visivel, 3);
+    assert_eq!(app.db.progresso(plano_id).unwrap().itens_concluidos, antes);
+
+    app.ir_para_dia_plano(9999);
+    assert_eq!(app.ui.plano_dia_visivel, total);
+
+    let dia_atual = app
+        .db
+        .plano_hoje(plano_id)
+        .unwrap()
+        .map(|d| d.dia)
+        .unwrap_or(1);
+    app.voltar_dia_atual_plano();
+    assert_eq!(app.ui.plano_dia_visivel, dia_atual);
+}
+
+/// #181: texto e PDF do capítulo aberto; vazio é recusado.
+#[test]
+fn exportar_capitulo_do_leitor() {
+    let (_ctx, mut app) = app_de_teste();
+    app.navegar(Pagina::Biblia);
+    app.carregar_capitulo().expect("carregar capítulo");
+    let texto = app.texto_capitulo_atual();
+    assert!(texto.starts_with("Gênesis 1\n1 "), "{texto}");
+    assert!(texto.contains("No princípio, Deus criou os céus e a terra."));
+
+    let caminho = std::env::temp_dir().join("biblia-capitulo-teste.pdf");
+    app.exportar_capitulo_pdf_atual(&caminho)
+        .expect("exportar capítulo em PDF");
+    let bytes = std::fs::read(&caminho).expect("PDF gerado");
+    assert!(bytes.starts_with(b"%PDF"), "arquivo deve ser PDF");
+    let _ = std::fs::remove_file(&caminho);
+
+    app.versiculos.clear();
+    assert!(app.exportar_capitulo_pdf_atual(&caminho).is_err());
+    assert!(!caminho.exists(), "cancelado/recusado não escreve nada");
+}
+
+/// #177: sem ditado do SO, o botão de microfone nem aparece (função honesta).
+#[test]
+fn ditado_de_voz_indisponivel_nao_renderiza_botao() {
+    assert!(!crate::ui::busca::ditado_de_voz_disponivel());
+    let (ctx, mut app) = app_de_teste();
+    app.pagina = Pagina::Busca;
+    desenhar(&ctx, &mut app, crate::ui::busca::ui);
+}
+
+/// #180 (app): descartar zera o tempo e invalida o cache da Início.
+#[test]
+fn descartar_tempo_pelo_app() {
+    let (_ctx, mut app) = app_de_teste();
+    app.db.registrar_tempo_leitura(120).unwrap();
+    // Prime o cache da Início/Configurações: se o descarte não invalidasse,
+    // a leitura seguinte abaixo devolveria o valor cacheado sem consultar.
+    app.dados_em_cache("estatisticas", |db| db.estatisticas())
+        .unwrap();
+    app.descartar_tempo_leitura();
+    assert!(app
+        .db
+        .tempo_leitura_entre("2000-01-01", "2999-01-01")
+        .unwrap()
+        .is_empty());
+    // Cache invalidado: a closure volta a rodar (e o erro dela aparece).
+    let recarregou = app.dados_em_cache("estatisticas", |db| {
+        let _ = db;
+        Err::<crate::data::models::Estatisticas, crate::data::models::BibliaError>(
+            crate::data::models::BibliaError::Outro("reconsultou".into()),
+        )
+    });
+    assert!(recarregou.is_err(), "cache deveria ter sido invalidado");
+}
+
+/// #183: controles principais da Bíblia têm rótulo acessível, alvo mínimo
+/// de 44px e recebem foco (regressão reprova o teste em CI).
+#[test]
+fn kittest_biblia_rotulos_alvos_e_foco() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = egui_kittest::Harness::builder()
+        .build_eframe(|cc| BibliaApp::novo_para_teste(&cc.egui_ctx));
+    harness.state_mut().navegar(Pagina::Biblia);
+    harness.run();
+    harness.run();
+    for rotulo in [
+        "Anterior",
+        "Próximo",
+        "Escolher livro",
+        "Ouvir capítulo",
+        "Salvar capítulo (PDF)",
+        "Copiar capítulo",
+    ] {
+        let no = harness.get_by_label(rotulo);
+        let altura = no.rect().height();
+        assert!(
+            altura >= crate::theme::ALVO_MINIMO - 0.5,
+            "controle '{rotulo}' com altura {altura} < ALVO_MINIMO"
+        );
+    }
+    // Gênesis 1: "Anterior" está desabilitado (sem capítulo anterior);
+    // "Próximo" é o controle focável representativo.
+    harness.get_by_label("Próximo").focus();
+    harness.run();
+    assert!(
+        harness.get_by_label("Próximo").is_focused(),
+        "controle principal deve receber foco visível"
+    );
+}

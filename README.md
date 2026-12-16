@@ -47,14 +47,46 @@ Não há Node.js, Electron, navegador embutido, IPC nem serviços externos. As d
 | Busca por referência | [`docs/screenshots/referencia.png`](./docs/screenshots/referencia.png) |
 | Tema escuro | [`docs/screenshots/busca-escuro.png`](./docs/screenshots/busca-escuro.png) |
 
-## Pré-requisitos
+## Compilar do código-fonte (build reproduzível)
 
-- Rust estável (rustup) com `cargo`, `rustc`, `rustfmt` e `clippy`.
-- No Linux: `libx11-dev libxkbcommon-dev libwayland-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev libasound2-dev libfontconfig1-dev pkg-config`.
+A toolchain é pinada em [`rust-toolchain.toml`](./rust-toolchain.toml): com
+[rustup](https://rustup.rs) instalado, o `cargo`/`rustc`/`rustfmt`/`clippy`
+usados são exatamente os do CI, em qualquer ambiente limpo.
+
+### 1. Pré-requisitos do sistema
 
 ```bash
+# Debian/Ubuntu (as mesmas libs do CI)
+sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+  pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev \
+  libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+  libasound2-dev libfontconfig1-dev
+
+# Fedora/RHEL: sudo dnf install pkgconf openssl-devel libX11-devel \
+#   libxkbcommon-devel wayland-devel libXrandr-devel libXi-devel \
+#   mesa-libGL-devel libudev-devel alsa-lib-devel fontconfig-devel
+# Arch: sudo pacman -S base-devel pkgconf openssl libx11 libxkbcommon \
+#   wayland libxrandr libxi mesa alsa-lib fontconfig
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
+
+### 2. Build, verificação e testes
+
+```bash
+git clone https://github.com/noejunior299/biblia-sagrada.git
+cd biblia-sagrada
+
+cargo build --release --locked   # binário em target/release/biblia-sagrada
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+
+./target/release/biblia-sagrada  # ou: cargo run --release --locked
+```
+
+`--locked` usa o `Cargo.lock` versionado: mesmas dependências, mesmo
+binário. Empacotamento (`.deb`/`.rpm`, AppImage, Flatpak, APT) está na
+seção seguinte e em [`docs/release.md`](./docs/release.md).
 
 ## Instalação e execução
 
