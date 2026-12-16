@@ -6,6 +6,16 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.12]
+
+### Corrigido
+
+- AppImage reprovado no catálogo AppImageHub (#13769): build em
+  `ubuntu:22.04` (glibc ≤ 2.35, roda no LTS mais antigo), bibliotecas
+  empacotadas no AppDir (incl. `libxkbcommon-x11`, carregada via dlopen
+  pelo winit) e nome do arquivo seguindo o `Name=` do desktop
+  (`Bíblia Sagrada-<versão>-x86_64.AppImage`).
+
 ## [1.4.11]
 
 ### Corrigido
