@@ -97,7 +97,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui
                     .add_sized(
                         [ui.available_width(), ALVO_MINIMO],
-                        egui::SelectableLabel::new(ativo, rotulo),
+                        egui::Button::new(rotulo).selected(ativo),
                     )
                     .clicked()
                 {

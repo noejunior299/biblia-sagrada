@@ -175,7 +175,7 @@ fn status(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             .show(ctx, |ui| {
                 let resp = ui.label(egui::RichText::new(&mensagem).size(13.0).color(p.ink));
                 // WCAG 4.1.2/4.1.3: rótulo acessível + live region (`announce`).
-                crate::a11y::widget_info(&resp, egui::WidgetType::Label, mensagem.clone(), true);
+                crate::a11y::widget_info(&resp, egui::Role::Label, mensagem.clone(), true);
                 resp.ctx.accesskit_node_builder(resp.id, |node| {
                     node.set_role(egui::accesskit::Role::Status);
                     node.set_live(egui::accesskit::Live::Polite);
@@ -191,7 +191,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     let mut fecha = false;
     let mut abrir: Option<(i64, i32)> = None;
 
-    let resposta = egui::containers::Modal::new(egui::Id::new("seletor-livros"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("seletor-livros"))
         .frame(moldura(p))
         .show(ctx, |ui| {
             ui.set_min_width(560.0);
@@ -446,7 +446,7 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     // Mantém os rascunhos no estado para sobreviver a um Esc global.
     app.ui.editor_rascunho = Some((versiculo_id, id_anotacao, titulo.clone(), conteudo.clone()));
 
-    let resposta = egui::containers::Modal::new(egui::Id::new("editor-anotacao"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("editor-anotacao"))
         .frame(moldura(p))
         .show(ctx, |ui| {
             ui.set_min_width(470.0);
@@ -580,7 +580,7 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
     let mut cancelar = false;
     let mut abrir = false;
 
-    let resposta = egui::containers::Modal::new(egui::Id::new("ir-referencia"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("ir-referencia"))
         .frame(moldura(p))
         .show(ctx, |ui| {
             ui.set_min_width(400.0);
@@ -652,7 +652,7 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 
 /// Textura do avatar do criador, carregada uma vez e cacheada no contexto.
 fn textura_avatar(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new("sobre-avatar-noejunior299");
+    let id = egui::Id::unique("sobre-avatar-noejunior299");
     if let Some(textura) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(textura);
     }
@@ -682,7 +682,7 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .map(crate::util::data_relativa)
         .unwrap_or_else(|| "ainda sem leitura".to_string());
 
-    let resposta = egui::containers::Modal::new(egui::Id::new("sobre"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("sobre"))
         .frame(moldura(p))
         .show(ctx, |ui| {
             ui.set_min_width(400.0);
@@ -804,7 +804,7 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 }
 
 fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
-    let resposta = egui::containers::Modal::new(egui::Id::new("atalhos"))
+    let resposta = egui::containers::Modal::new(egui::Id::unique("atalhos"))
         .frame(moldura(p))
         .show(ctx, |ui| {
             ui.set_min_width(380.0);

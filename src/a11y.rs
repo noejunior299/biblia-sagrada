@@ -35,7 +35,7 @@ pub fn announce_com_nivel(ctx: &egui::Context, message: &str, nivel: egui::acces
     if message.is_empty() {
         return;
     }
-    let id = egui::Id::new(LIVE_REGION_ID);
+    let id = egui::Id::unique(LIVE_REGION_ID);
     // `accesskit_node_builder` é no-op quando AccessKit está inativo.
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(egui::accesskit::Role::Status);
@@ -50,7 +50,7 @@ pub fn announce_com_nivel(ctx: &egui::Context, message: &str, nivel: egui::acces
 /// Rótulo acessível + tipo (`widget_info`, WCAG 4.1.2) num `Response`.
 pub fn widget_info(
     resposta: &egui::Response,
-    tipo: egui::WidgetType,
+    tipo: egui::Role,
     rotulo: impl Into<String>,
     ativo: bool,
 ) {
@@ -63,12 +63,7 @@ pub fn widget_info(
 pub fn selecionavel(resposta: &egui::Response, rotulo: impl Into<String>, selecionado: bool) {
     let rotulo = rotulo.into();
     resposta.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            selecionado,
-            rotulo.clone(),
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, true, selecionado, rotulo.clone())
     });
 }
 
