@@ -110,9 +110,11 @@ cargo rpm build
 # saída: target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
 # fonte: target/release/rpmbuild/SRPMS/biblia-sagrada-<versão>-1.src.rpm
 
-# AppImage (Linux universal; compila em release e baixa o appimagetool)
+# AppImage (Linux universal; compila em release e baixa o appimagetool).
+# O nome segue o Name= do desktop e o job appimage do CI builda em
+# ubuntu:22.04 (glibc 2.35) com as bibliotecas empacotadas — AppImageHub #13769.
 scripts/make-appimage.sh
-# saída: target/appimage/biblia-sagrada-<versão>-x86_64.AppImage
+# saída: "target/appimage/Bíblia Sagrada-<versão>-x86_64.AppImage"
 # SMOKE_TEST=1 scripts/make-appimage.sh  # valida inicialização sob Xvfb
 
 # Windows e macOS: gerados nos jobs windows/macos do GitHub Actions.
@@ -128,7 +130,7 @@ dpkg-deb -c target/debian/biblia-sagrada_<versão>-1_amd64.deb
 rpm -qp --requires target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
 rpm -qpl target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm
 
-file target/appimage/biblia-sagrada-<versão>-x86_64.AppImage
+file "target/appimage/Bíblia Sagrada-<versão>-x86_64.AppImage"
 ```
 
 **Nomes de arquivos esperados:**
@@ -138,7 +140,7 @@ file target/appimage/biblia-sagrada-<versão>-x86_64.AppImage
 | `.deb` | `target/debian/biblia-sagrada_<versão>-1_amd64.deb` |
 | `.rpm` binário | `target/release/rpmbuild/RPMS/x86_64/biblia-sagrada-<versão>-1.x86_64.rpm` |
 | `.rpm` fonte (opcional) | `target/release/rpmbuild/SRPMS/biblia-sagrada-<versão>-1.src.rpm` |
-| AppImage | `target/appimage/biblia-sagrada-<versão>-x86_64.AppImage` |
+| AppImage | `target/appimage/Bíblia Sagrada-<versão>-x86_64.AppImage` |
 | Windows ZIP (CI) | `biblia-sagrada-<versão>-x86_64-windows.zip` |
 | macOS `.app` em ZIP (CI) | `biblia-sagrada-<versão>-macos.app.zip` |
 | macOS `.dmg` (CI) | `biblia-sagrada-<versão>.dmg` |
@@ -208,7 +210,7 @@ compare o `Version:` esperado com o do `Packages`:
 
 ```sh
 grep '^Version:' apt/dists/stable/main/binary-amd64/Packages
-# esperado: exatamente a versão da release (ex.: 1.4.11-1)
+# esperado: exatamente a versão da release (ex.: 1.4.12-1)
 ```
 
 Só então confira a assinatura do `InRelease` (`gpg --verify`), abra o PR

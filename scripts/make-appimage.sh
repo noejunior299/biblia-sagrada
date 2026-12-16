@@ -3,7 +3,9 @@
 #
 # Uso: scripts/make-appimage.sh
 #
-# Saída: target/appimage/biblia-sagrada-<VERSAO>-x86_64.AppImage
+# Saída: target/appimage/Bíblia Sagrada-<VERSAO>-x86_64.AppImage
+# (o nome do arquivo segue o `Name=` do desktop, como o teste do catálogo
+# AppImageHub exige; ver https://github.com/AppImage/appimage.github.io#13769)
 #
 # Variáveis de ambiente:
 #   VERSAO                 versão do artefato (padrão: VERSION ou versão de
@@ -13,9 +15,22 @@
 #   APPIMAGETOOL            caminho de um appimagetool já baixado
 #   SMOKE_TEST=1           após gerar, tenta iniciar o AppImage sob Xvfb
 #   BIBLIA_SKIP_BUILD=1    reutiliza target/release/biblia-sagrada (diagnóstico)
+#   BIBLIA_APPIMAGE_ALLOW_NEW_GLIBC=1
+#                          permite gerar num host com glibc > 2.35 (só para
+#                          diagnóstico local; o artefato de release NÃO sai
+#                          assim — o CI builda em ubuntu:22.04, glibc 2.35)
 #
 # Se o FUSE não estiver disponível, o script usa --appimage-extract-and-run
 # tanto para o appimagetool quanto para o smoke test.
+#
+# Compatibilidade: o AppImage empacota as bibliotecas dinâmicas do binário
+# (DT_NEEDED resolvidos via ldd, mais as carregadas via dlopen como
+# libxkbcommon-x11, que o winit busca só em runtime) — exceto o núcleo do
+# glibc (libc/ld-linux & cia., fornecido pelo sistema) e a pilha GL/Vulkan
+# (libGL/libEGL/libvulkan e driver: o AppImage não pode assumir o driver
+# gráfico do host). Como o binário e as libs vêm da base de build, o CI
+# builda em ubuntu:22.04: glibc máximo 2.35, que roda em qualquer Ubuntu
+# LTS ainda suportado (o teste do catálogo roda no LTS mais antigo).
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -24,7 +39,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ -z "${VERSAO:-}" ]]; then
   VERSAO="${VERSION:-$(scripts/version.sh)}"
 fi
-ARQUIVO="biblia-sagrada-${VERSAO}-x86_64.AppImage"
+ARQUIVO="Bíblia Sagrada-${VERSAO}-x86_64.AppImage"
 APPDIR="target/appimage/AppDir"
 SAIDA="target/appimage/${ARQUIVO}"
 FERRAMENTAS="target/appimage/tools"
@@ -78,6 +93,66 @@ mkdir -p "$APPDIR/usr/bin" \
 install -m 0755 target/release/biblia-sagrada "$APPDIR/usr/bin/biblia-sagrada"
 install -m 0644 assets/icon-256.png \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps/biblia-sagrada.png"
+
+# ---------------------------------------------------------------------------
+# Bibliotecas empacotadas (AppImageHub #13769: libxkbcommon-x11 ausente).
+# Copia as DT_NEEDED (ldd transitivo) + as dlopen conhecidas do winit/egui,
+# exceto núcleo do glibc (sistema) e pilha GL/Vulkan (driver do host).
+# ---------------------------------------------------------------------------
+mkdir -p "$APPDIR/usr/lib"
+LIBS_EXCLUIDAS=" ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libpthread.so.0 \
+  libdl.so.2 librt.so.1 libutil.so.1 "
+empacotar_lib() {
+  local caminho="$1" base real
+  [[ -n "$caminho" && -e "$caminho" ]] || return 0
+  base="$(basename "$caminho")"
+  case "$LIBS_EXCLUIDAS" in *" $base "*) return 0 ;; esac
+  case "$base" in
+    libGL.so*|libEGL.so*|libGLX.so*|libGLdispatch.so*|libglapi.so*|libgbm.so*|libOpenGL.so*|libGLESv*.so*|libvulkan.so*|libdrm.so*)
+      log "lib do host (driver gráfico): $base (não empacotada)"
+      return 0 ;;
+  esac
+  [[ -e "$APPDIR/usr/lib/$base" ]] && return 0
+  real="$(readlink -f "$caminho")"
+  install -m 0644 "$real" "$APPDIR/usr/lib/$base"
+  log "empacotada: $base"
+}
+empacotar_de_ldd() {
+  # $1 = binário/biblioteca; linhas "libfoo.so.1 => /caminho (0x...)"
+  ldd "$1" 2>/dev/null | awk '/=> \// {print $3} /^\// {print $1}' | while read -r caminho; do
+    empacotar_lib "$caminho"
+  done || true
+}
+empacotar_por_soname() {
+  local soname caminho
+  for soname in "$@"; do
+    caminho="$(ldconfig -p 2>/dev/null | awk -v s="$soname" '$1 == s {print $NF; exit}')"
+    if [[ -n "$caminho" ]]; then
+      empacotar_lib "$caminho"
+      empacotar_de_ldd "$caminho"
+    else
+      log "aviso: biblioteca dlopen não encontrada na base de build: $soname"
+    fi
+  done
+}
+empacotar_de_ldd "$APPDIR/usr/bin/biblia-sagrada"
+# dlopen em runtime (winit/X11 e afins não aparecem no DT_NEEDED).
+empacotar_por_soname libxkbcommon-x11.so.0 libXcursor.so.1 libXrandr.so.2 \
+  libXi.so.6 libXinerama.so.1 libwayland-client.so.0 libwayland-cursor.so.0 \
+  libxcb.so.1 libasound.so.2
+
+# Glibc máxima referenciada (binário + libs empacotadas): teto 2.35
+# (ubuntu:22.04). Acima disso o catálogo reprova no LTS mais antigo.
+GLIBC_MAX="$( { objdump -T "$APPDIR/usr/bin/biblia-sagrada" "$APPDIR"/usr/lib/*.so* 2>/dev/null || true; } \
+  | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -V | tail -n1 || true )"
+log "glibc máxima referenciada: ${GLIBC_MAX:-não detectada}"
+if [[ -n "$GLIBC_MAX" ]] && [[ "$(printf '2.35\n%s\n' "$GLIBC_MAX" | sort -V | tail -n1)" != "2.35" ]]; then
+  if [[ "${BIBLIA_APPIMAGE_ALLOW_NEW_GLIBC:-0}" == "1" ]]; then
+    log "AVISO: glibc $GLIBC_MAX > 2.35 — artefato só para diagnóstico local"
+  else
+    erro "glibc $GLIBC_MAX > 2.35: build o AppImage na base mais antiga (o CI usa ubuntu:22.04) ou use BIBLIA_APPIMAGE_ALLOW_NEW_GLIBC=1 só para diagnóstico"
+  fi
+fi
 
 # O Exec do .desktop instalado é absoluto (/usr/bin/...). Dentro do AppImage
 # ele precisa ser relativo ao AppDir; as demais chaves são preservadas.

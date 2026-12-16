@@ -1,6 +1,6 @@
 # Roadmap de empacotamento — biblia-sagrada
 
-> **Status atual:** app **1.4.11**; pacotes gerados por CI/scripts e
+> **Status atual:** app **1.4.12**; pacotes gerados por CI/scripts e
 > publicados na GitHub Release por tag (job `release`, ver `docs/release.md`).
 
 ## Estado real por alvo
@@ -25,7 +25,7 @@ São configurados em `Cargo.toml` (`[package.metadata.deb]` e
 `[package.metadata.rpm]`), com spec em `.rpm/biblia-sagrada.spec`. O `.desktop`
 e os ícones 48/128/256 px e SVG são sincronizados entre `assets/` e `.rpm/`.
 O `.desktop` usa `Version=1.0` (versão da especificação Freedesktop.org) e
-registra a versão do aplicativo em `X-AppVersion` (atual `1.4.11`, sincronizada com `Cargo.toml`).
+registra a versão do aplicativo em `X-AppVersion` (atual `1.4.12`, sincronizada com `Cargo.toml`).
 
 ### AppImage
 
@@ -34,10 +34,13 @@ registra a versão do aplicativo em `X-AppVersion` (atual `1.4.11`, sincronizada
 1. `cargo build --release`.
 2. Monta `target/appimage/AppDir` com `usr/bin/biblia-sagrada`, `.desktop` com
    `Exec=biblia-sagrada`, ícone 256 px em `usr/share/icons/hicolor`,
-   `AppRun` e `.DirIcon`.
+   `AppRun`, `.DirIcon` e as bibliotecas dinâmicas em `usr/lib` (DT_NEEDED
+   via `ldd` + as carregadas via dlopen, como `libxkbcommon-x11`; exceto o
+   núcleo do glibc e a pilha GL/Vulkan do host).
 3. Baixa `appimagetool-x86_64.AppImage` da release **continuous** do
    AppImageKit e gera
-   `target/appimage/biblia-sagrada-<versão>-x86_64.AppImage`.
+   `target/appimage/Bíblia Sagrada-<versão>-x86_64.AppImage`
+   (nome seguindo o `Name=` do desktop, como exige o catálogo AppImageHub).
 4. Se o FUSE não estiver disponível, executa o appimagetool (e o smoke test)
    com `--appimage-extract-and-run`; o AppImage final continua sendo um
    AppImage comum e funcionará normalmente em sistemas com FUSE.
@@ -51,11 +54,13 @@ os demais agentes concluíram a integração de `src/**`. Durante a integração
 o build chegou a falhar transitoriamente enquanto `src/ui/mod.rs` ainda não
 declarava o módulo `historico`; não é uma limitação do empacotamento.
 
-> **Limitação conhecida:** o AppImage carrega apenas o binário e os dados;
-> bibliotecas de runtime do sistema (X11, Wayland, GTK 3, ALSA, fontconfig)
-> precisam estar presentes na distribuição de destino. Um bundle com todas as
-> dependências exigiria `linuxdeploy` + plugins ou `appimage-builder` e não foi
-> feito nesta rodada.
+> **Limitação conhecida:** o AppImage empacota as bibliotecas dinâmicas
+> (exceto núcleo do glibc e a pilha GL/Vulkan/driver, que vêm do host), mas
+> o glibc máximo é o da base de build: por isso o job `appimage` do CI roda
+> em container `ubuntu:22.04` (glibc 2.35) — buildar em sistema mais novo
+> referencia `GLIBC_2.39` e o catálogo AppImageHub reprova no LTS mais
+> antigo (#13769). O script recusa sair com glibc > 2.35 fora do diagnóstico
+> (`BIBLIA_APPIMAGE_ALLOW_NEW_GLIBC=1`).
 
 ### Flatpak
 
