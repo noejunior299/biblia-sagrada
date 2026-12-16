@@ -2,6 +2,7 @@
 //! destaque de termos em texto (sem HTML — soma de seções `RichText`/`LayoutJob`).
 
 use chrono::{NaiveDate, NaiveDateTime, Utc};
+use eframe::egui;
 
 /// Referência no formato pt-BR: `Mt 15,3`.
 pub fn referencia(abreviacao: &str, capitulo: i32, versiculo: i32) -> String {
