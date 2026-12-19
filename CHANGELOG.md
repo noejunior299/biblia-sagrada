@@ -6,6 +6,22 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.4.13]
+
+### Adicionado
+
+- Update info embutida no AppImage (`gh-releases-zsync`) e `.zsync`
+  publicado junto, para atualização com AppImageUpdate.
+- `scripts/bump-version.sh`: sincroniza a versão de `Cargo.toml`,
+  `Cargo.lock` e dos dois `.desktop` e valida com `check-version.sh`.
+
+### Alterado
+
+- `src/data/service.rs` dividido por domínio em `src/data/service/`
+  (`busca`, `planos`, `exportacao`, `traducao`); sem mudança de API.
+- i18n: as strings estáticas restantes de todas as telas e menus foram
+  para `src/i18n.rs` (fundação da #184).
+
 ## [1.4.12]
 
 ### Corrigido

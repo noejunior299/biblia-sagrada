@@ -1,6 +1,6 @@
 [package]
 name = "biblia-sagrada"
-version = "1.4.12"
+version = "1.4.13"
 # #160: MSRV alinhada à dependência mais restritiva (eframe/egui 0.38).
 rust-version = "1.95"
 edition = "2021"
