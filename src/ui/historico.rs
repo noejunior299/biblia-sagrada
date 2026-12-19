@@ -9,6 +9,7 @@ use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
 use crate::data::models::{Historico, HistoricoVersiculo};
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 // O estado que antes vivia em `thread_local!` (#55) agora mora em `BibliaApp::ui`
@@ -46,13 +47,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Histórico")
+        egui::RichText::new(pt::PAGINA_HISTORICO)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Capítulos e versículos que você visitou.")
+        egui::RichText::new(pt::CAPITULOS_E_VERSICULOS_QUE_VOCE_VISITOU)
             .size(13.0)
             .color(p.ink_soft),
     );
@@ -85,7 +86,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_sized(
         [ui.available_width(), 36.0],
         egui::TextEdit::singleline(&mut campo_termo)
-            .hint_text(egui::RichText::new("Buscar no histórico").color(p.ink_soft))
+            .hint_text(egui::RichText::new(pt::BUSCAR_NO_HISTORICO).color(p.ink_soft))
             .background_color(p.surface)
             .font(fonte_campo),
     );
@@ -113,7 +114,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button(egui::RichText::new("Limpar histórico").color(p.wine))
+                .button(egui::RichText::new(pt::LIMPAR_HISTORICO).color(p.wine))
                 .on_hover_text("Apaga capítulos e versículos visitados")
                 .clicked()
             {
@@ -181,12 +182,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         // Há histórico, mas a busca não encontrou nada: uma só mensagem e um
         // caminho de volta, em vez de dois estados vazios.
         ui.label(
-            egui::RichText::new("Nenhum item corresponde à busca.")
+            egui::RichText::new(pt::NENHUM_ITEM_CORRESPONDE_A_BUSCA)
                 .size(13.0)
                 .color(p.ink_soft),
         );
         ui.add_space(8.0);
-        if ui.button("Limpar busca").clicked() {
+        if ui.button(pt::LIMPAR_BUSCA).clicked() {
             app.ui.historico_termo.clear();
         }
     } else {
@@ -205,7 +206,7 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
     titulo(ui, "Capítulos lidos", p);
     if itens.is_empty() {
         ui.label(
-            egui::RichText::new("Nenhum capítulo registrado. Abra um capítulo na Bíblia.")
+            egui::RichText::new(pt::NENHUM_CAPITULO_REGISTRADO)
                 .size(13.0)
                 .color(p.ink_soft),
         );
@@ -244,11 +245,11 @@ fn secao_capitulos(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, itens: &
                 .color(p.ink),
         );
         ui.horizontal(|ui| {
-            if ui.button("Abrir").clicked() {
+            if ui.button(pt::ABRIR).clicked() {
                 app.ir_para(livro_id, capitulo, None);
             }
             if ui
-                .button(egui::RichText::new("Remover").color(p.wine))
+                .button(egui::RichText::new(pt::REMOVER).color(p.wine))
                 .clicked()
             {
                 match app.db.remover_historico(id) {
@@ -311,11 +312,11 @@ fn secao_versiculos(
                 .color(p.ink),
         );
         ui.horizontal(|ui| {
-            if ui.button("Abrir").clicked() {
+            if ui.button(pt::ABRIR).clicked() {
                 app.abrir_versiculo(versiculo_id);
             }
             if ui
-                .button(egui::RichText::new("Remover").color(p.wine))
+                .button(egui::RichText::new(pt::REMOVER).color(p.wine))
                 .clicked()
             {
                 match app.db.remover_historico_versiculo(id) {
@@ -347,7 +348,7 @@ fn escritura(_app: &BibliaApp, size: f32) -> egui::FontId {
 fn vazio(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette, mensagem: &str) {
     ui.label(egui::RichText::new(mensagem).size(13.0).color(p.ink_soft));
     ui.add_space(10.0);
-    if ui.button("Abrir a Bíblia").clicked() {
+    if ui.button(pt::ABRIR_A_BIBLIA).clicked() {
         app.navegar(Pagina::Biblia);
     }
     ui.add_space(24.0);
@@ -370,7 +371,7 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         .show(ui.ctx(), |ui| {
             ui.set_min_width(380.0);
             ui.label(
-                egui::RichText::new("Limpar histórico")
+                egui::RichText::new(pt::LIMPAR_HISTORICO)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -385,11 +386,11 @@ fn confirmar_limpeza(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
             );
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
+                if ui.button(pt::CANCELAR).clicked() {
                     cancelar = true;
                 }
                 if ui
-                    .button(egui::RichText::new("Limpar tudo").color(p.wine))
+                    .button(egui::RichText::new(pt::LIMPAR_TUDO).color(p.wine))
                     .clicked()
                 {
                     limpar = true;

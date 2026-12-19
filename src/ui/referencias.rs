@@ -6,6 +6,7 @@
 use eframe::egui;
 
 use crate::app::BibliaApp;
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 use crate::util;
 
@@ -24,7 +25,7 @@ pub fn painel(ui: &mut egui::Ui, app: &mut BibliaApp, versiculo_id: i64, p: &Pal
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Referências cruzadas")
+                    egui::RichText::new(pt::REFERENCIAS_CRUZADAS)
                         .size(13.0)
                         .strong()
                         .color(p.ink),
@@ -44,7 +45,7 @@ pub fn painel(ui: &mut egui::Ui, app: &mut BibliaApp, versiculo_id: i64, p: &Pal
 
             if referencias.is_empty() {
                 ui.label(
-                    egui::RichText::new("Nenhuma referência cruzada para este versículo.")
+                    egui::RichText::new(pt::NENHUMA_REFERENCIA_CRUZADA_PARA_ESTE_VERSICULO)
                         .size(12.0)
                         .color(p.ink_soft),
                 );

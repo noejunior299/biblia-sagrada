@@ -45,6 +45,10 @@ SAIDA="target/appimage/${ARQUIVO}"
 FERRAMENTAS="target/appimage/tools"
 APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-$FERRAMENTAS/appimagetool-x86_64.AppImage}"
+# Info de atualização embutida (AppImageUpdate/zsync): aponta para o .zsync
+# da última release no GitHub. O padrão usa o nome COMO O GITHUB PUBLICA o
+# asset (ele troca espaço por ponto e remove acento): Biblia.Sagrada-....
+APPIMAGE_UPDATE_INFO="${APPIMAGE_UPDATE_INFO:-gh-releases-zsync|noejunior299|biblia-sagrada|latest|Biblia.Sagrada-*-x86_64.AppImage.zsync}"
 
 log() { printf '[appimage] %s\n' "$*"; }
 erro() { printf '[appimage] ERRO: %s\n' "$*" >&2; exit 1; }
@@ -126,7 +130,9 @@ empacotar_de_ldd() {
 empacotar_por_soname() {
   local soname caminho
   for soname in "$@"; do
-    caminho="$(ldconfig -p 2>/dev/null | awk -v s="$soname" '$1 == s {print $NF; exit}')"
+    # sem `exit` no awk: fechar o pipe cedo faria o ldconfig morrer com
+    # SIGPIPE e, com `pipefail`, abortaria o script (exit 141)
+    caminho="$(ldconfig -p 2>/dev/null | awk -v s="$soname" '$1 == s && !visto {print $NF; visto = 1}')"
     if [[ -n "$caminho" ]]; then
       empacotar_lib "$caminho"
       empacotar_de_ldd "$caminho"
@@ -186,9 +192,18 @@ fi
 # Se faltar FUSE, run_appimage repete com --appimage-extract-and-run, que
 # extrai o squashfs em /tmp e executa o runtime sem montar o sistema de arquivos.
 log "Gerando $SAIDA"
-ARCH=x86_64 run_appimage "$APPIMAGETOOL" "$APPDIR" "$SAIDA" || erro "falha ao executar appimagetool"
+# -u: embute a info de atualização e gera o .zsync ao lado do AppImage
+# (publicado na mesma release; AppImageUpdate usa os dois).
+ARCH=x86_64 run_appimage "$APPIMAGETOOL" -u "$APPIMAGE_UPDATE_INFO" "$APPDIR" "$SAIDA" \
+  || erro "falha ao executar appimagetool"
 chmod +x "$SAIDA"
-log "AppImage gerado: $SAIDA ($(du -h "$SAIDA" | cut -f1))"
+# O appimagetool grava o .zsync no diretório atual (basename da saída);
+# move para junto do AppImage, que é o que o CI publica.
+if [[ ! -f "$SAIDA.zsync" && -f "$(basename "$SAIDA").zsync" ]]; then
+  mv "$(basename "$SAIDA").zsync" "$SAIDA.zsync"
+fi
+[[ -f "$SAIDA.zsync" ]] || erro "appimagetool não gerou $SAIDA.zsync (update info)"
+log "AppImage gerado: $SAIDA ($(du -h "$SAIDA" | cut -f1)) + .zsync"
 
 # ---------------------------------------------------------------------------
 # Smoke test opcional: inicia o AppImage em um X virtual e encerra por timeout.

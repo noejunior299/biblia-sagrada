@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::BibliaApp;
 use crate::data::models::{ModoBusca, Testamento, LIMITE_BUSCA_MAXIMO};
+use crate::i18n::pt;
 use crate::theme;
 
 /// Ditado por voz na busca (#177).
@@ -20,13 +21,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Buscar na Bíblia")
+        egui::RichText::new(pt::BUSCAR_NA_BIBLIA)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Encontre versículos por palavras ou frases.")
+        egui::RichText::new(pt::ENCONTRE_VERSICULOS_POR_PALAVRAS_OU_FRASES)
             .size(13.0)
             .color(p.ink_soft),
     );
@@ -36,7 +37,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let campo = ui.add_sized(
         [ui.available_width(), 44.0],
         egui::TextEdit::singleline(&mut app.busca_termo)
-            .hint_text(egui::RichText::new("Palavras ou frases para buscar").color(p.ink_soft))
+            .hint_text(egui::RichText::new(pt::PALAVRAS_OU_FRASES_PARA_BUSCAR).color(p.ink_soft))
             .background_color(p.surface)
             .font(fonte_campo),
     );
@@ -52,13 +53,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("Você também pode buscar uma referência, como Gênesis 5,2.")
+        egui::RichText::new(pt::DICA_BUSCAR_REFERENCIA)
             .size(12.0)
             .color(p.ink_soft),
     );
     // #177: microfone só onde o SO oferece ditado (hoje: em lugar nenhum —
     // ver `ditado_de_voz_disponivel`); sem suporte, nenhum botão na tela.
-    if ditado_de_voz_disponivel() && ui.button("Buscar por voz").clicked() {
+    if ditado_de_voz_disponivel() && ui.button(pt::BUSCAR_POR_VOZ).clicked() {
         app.set_status("Ditado de voz não disponível nesta plataforma.");
     }
     ui.add_space(12.0);
@@ -82,11 +83,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .show_ui(ui, |ui| {
                 let todos = livro.is_none();
                 let rotulo = if todos {
-                    egui::RichText::new("Todos os livros")
+                    egui::RichText::new(pt::TODOS_OS_LIVROS)
                         .color(p.gold)
                         .strong()
                 } else {
-                    egui::RichText::new("Todos os livros").color(p.ink)
+                    egui::RichText::new(pt::TODOS_OS_LIVROS).color(p.ink)
                 };
                 if ui.selectable_label(todos, rotulo).clicked() {
                     livro = None;
@@ -153,7 +154,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             });
         if modo == ModoBusca::PalavrasProximas {
             ui.label(
-                egui::RichText::new("distância")
+                egui::RichText::new(pt::DISTANCIA)
                     .size(12.0)
                     .color(p.ink_soft),
             );
@@ -165,7 +166,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
         if ui
-            .button(egui::RichText::new("Limpar filtros").color(p.ink))
+            .button(egui::RichText::new(pt::LIMPAR_FILTROS).color(p.ink))
             .clicked()
         {
             livro = None;
@@ -190,7 +191,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     // #60 P2: tamanho de página na UI.
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Por página")
+            egui::RichText::new(pt::POR_PAGINA)
                 .size(13.0)
                 .color(p.ink_soft),
         );
@@ -226,13 +227,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     if termo.chars().count() < 3 {
         ui.label(
-            egui::RichText::new("Digite ao menos três caracteres para encontrar versículos.")
+            egui::RichText::new(pt::DIGITE_TRES_CARACTERES)
                 .size(13.0)
                 .color(p.ink_soft),
         );
     } else if app.busca_pendente.is_some() {
         ui.label(
-            egui::RichText::new("Buscando…")
+            egui::RichText::new(pt::BUSCANDO_RETICENCIAS)
                 .size(13.0)
                 .color(p.ink_soft),
         );
@@ -292,7 +293,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Ler").clicked() {
+                if ui.button(pt::LER).clicked() {
                     acao = Some((0, r.versiculo_id));
                 }
                 let favorito = app.favoritos_ids.contains(&r.versiculo_id);
@@ -304,7 +305,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui.button(rotulo).clicked() {
                     acao = Some((1, r.versiculo_id));
                 }
-                if ui.button("Anotar").clicked() {
+                if ui.button(pt::ANOTAR).clicked() {
                     acao = Some((2, r.versiculo_id));
                 }
             });
@@ -324,14 +325,17 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.horizontal(|ui| {
             let pagina = app.busca_pagina.max(1).min(total_paginas);
             if ui
-                .add_enabled(pagina > 1, egui::Button::new("Página anterior"))
+                .add_enabled(pagina > 1, egui::Button::new(pt::PAGINA_ANTERIOR))
                 .clicked()
             {
                 ir_pagina = Some(pagina.saturating_sub(1));
             }
             ui.label(format!("página {pagina}/{total_paginas}"));
             if ui
-                .add_enabled(pagina < total_paginas, egui::Button::new("Próxima página"))
+                .add_enabled(
+                    pagina < total_paginas,
+                    egui::Button::new(pt::PROXIMA_PAGINA),
+                )
                 .clicked()
             {
                 ir_pagina = Some(pagina + 1);

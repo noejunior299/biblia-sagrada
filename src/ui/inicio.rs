@@ -2,6 +2,7 @@ use chrono::{Datelike, Local, Timelike};
 use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -15,7 +16,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Que a palavra de Deus ilumine o seu dia.")
+        egui::RichText::new(pt::QUE_A_PALAVRA_DE_DEUS_ILUMINE_O_SEU_DIA)
             .size(14.0)
             .color(p.ink_soft),
     );
@@ -102,7 +103,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .color(p.ink_soft),
                 );
                 ui.add_space(6.0);
-                if ui.button("Abrir a Bíblia").clicked() {
+                if ui.button(pt::ABRIR_A_BIBLIA).clicked() {
                     app.navegar(Pagina::Biblia);
                 }
             }
@@ -179,7 +180,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     ui.label(egui::RichText::new(quando).size(12.0).color(p.ink_soft));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button(egui::RichText::new("Abrir").color(p.ink))
+                            .button(egui::RichText::new(pt::ABRIR).color(p.ink))
                             .clicked()
                         {
                             app.abrir_versiculo(id);
@@ -290,7 +291,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         .size(12.0)
                         .color(p.ink_soft),
                 );
-                if ui.button("Ler").clicked() {
+                if ui.button(pt::LER).clicked() {
                     abrir_favorito = Some(f.versiculo_id);
                 }
             });
@@ -330,7 +331,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     .size(12.0)
                     .color(p.gold),
                 );
-                if ui.button("Abrir").clicked() {
+                if ui.button(pt::ABRIR).clicked() {
                     abrir_anotacao = Some((a.versiculo_id, a.id));
                 }
             });
@@ -343,7 +344,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(28.0);
     titulo(ui, "Ações rápidas", &p);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Continuar leitura").clicked() {
+        if ui.button(pt::CONTINUAR_LEITURA).clicked() {
             if let Some(h) = historico.first() {
                 app.ir_para(h.livro_id, h.capitulo, None);
             } else if let Some(v) = versiculos_visitados.first() {
@@ -352,16 +353,16 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 app.navegar(Pagina::Biblia);
             }
         }
-        if ui.button("Buscar versículo").clicked() {
+        if ui.button(pt::BUSCAR_VERSICULO).clicked() {
             app.navegar(Pagina::Busca);
         }
-        if ui.button("Ver favoritos").clicked() {
+        if ui.button(pt::VER_FAVORITOS).clicked() {
             app.navegar(Pagina::Favoritos);
         }
-        if ui.button("Ver histórico").clicked() {
+        if ui.button(pt::VER_HISTORICO).clicked() {
             app.navegar(Pagina::Historico);
         }
-        if ui.button("Nova anotação").clicked() {
+        if ui.button(pt::NOVA_ANOTACAO).clicked() {
             // #53: erro propagado por `versiculo_para_anotacao`, não mascarado.
             match versiculo_para_anotacao(app) {
                 Ok(Some(id)) => app.editar_anotacao(id, None),
@@ -449,7 +450,7 @@ fn versiculo_do_dia(ui: &mut egui::Ui, app: &mut BibliaApp, p: &Palette) {
         ui.add_space(16.0);
         ui.vertical(|ui| {
             ui.label(
-                egui::RichText::new("Versículo do dia")
+                egui::RichText::new(pt::PAGINA_VERSICULO_DIA)
                     .size(12.0)
                     .color(p.ink_soft),
             );

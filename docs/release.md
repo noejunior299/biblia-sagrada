@@ -12,10 +12,10 @@
   tag divergir da versão do `Cargo.toml` (#124).
 - Toda release é publicada pelo CI em push de tag (job `release`): `.deb`,
   `.rpm` + SRPM, AppImage, ZIP Windows, `.app`/`.dmg` macOS e `.flatpak`.
-- Bump de versão: atualizar `Cargo.toml`, `Cargo.lock`
-  (`cargo update -p biblia-sagrada`), `X-AppVersion` dos **dois** `.desktop`
-  (`assets/` e `.rpm/`), `CHANGELOG.md` e `docs/packaging-roadmap.md`.
-  `scripts/check-version.sh` valida Cargo ↔ `.desktop` (#133).
+- Bump de versão: `scripts/bump-version.sh <versão>` atualiza `Cargo.toml`,
+  `Cargo.lock` e o `X-AppVersion` dos **dois** `.desktop` (`assets/` e
+  `.rpm/`) de uma vez e roda `scripts/check-version.sh` no fim (#133); depois
+  atualizar `CHANGELOG.md` e `docs/packaging-roadmap.md`.
 - Empacotamento Linux: `[package.metadata.deb]` e `[package.metadata.rpm]` no
   `Cargo.toml`, `.rpm/biblia-sagrada.spec` com `@@VERSION@@`/`@@RELEASE@@`,
   entradas `.desktop` e ícones em 48/128/256 px + SVG.
@@ -115,6 +115,8 @@ cargo rpm build
 # ubuntu:22.04 (glibc 2.35) com as bibliotecas empacotadas — AppImageHub #13769.
 scripts/make-appimage.sh
 # saída: "target/appimage/Bíblia Sagrada-<versão>-x86_64.AppImage"
+#        + o "….AppImage.zsync" (update info embutida; AppImageUpdate)
+# O .zsync é publicado na mesma release que o AppImage.
 # SMOKE_TEST=1 scripts/make-appimage.sh  # valida inicialização sob Xvfb
 
 # Windows e macOS: gerados nos jobs windows/macos do GitHub Actions.

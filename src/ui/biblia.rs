@@ -190,13 +190,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
                 // #108: painel de marcador por trecho.
                 ui.label(
-                    egui::RichText::new("Marcador por trecho")
+                    egui::RichText::new(pt::MARCADOR_POR_TRECHO)
                         .strong()
                         .color(p.ink),
                 );
                 ui.horizontal_wrapped(|ui| {
                     let maximo = n_versiculos.max(1) as i32;
-                    ui.label("De");
+                    ui.label(pt::DE);
                     // #183: nome acessível nos controles do trecho (kittest).
                     let resp_inicio = ui.add(
                         egui::DragValue::new(&mut app.ui.trecho_inicio)
@@ -209,7 +209,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         "Versículo inicial do trecho",
                         true,
                     );
-                    ui.label("até");
+                    ui.label(pt::ATE);
                     let resp_fim = ui.add(
                         egui::DragValue::new(&mut app.ui.trecho_fim)
                             .range(1..=maximo)
@@ -247,7 +247,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut app.ui.trecho_nota)
-                            .hint_text("Nota (opcional)")
+                            .hint_text(pt::NOTA_OPCIONAL)
                             .desired_width(180.0),
                     );
                     if theme::botao_primario(ui, "Salvar trecho", &p).clicked() {
@@ -559,7 +559,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     }
                     if lido {
                         ui.label(
-                            egui::RichText::new("sincronizado com os planos de leitura")
+                            egui::RichText::new(pt::SINCRONIZADO_COM_OS_PLANOS_DE_LEITURA)
                                 .size(11.0)
                                 .color(p.ink_soft),
                         );
