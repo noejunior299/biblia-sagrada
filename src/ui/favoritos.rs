@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
 use crate::data::models::Favorito;
+use crate::i18n::pt;
 use crate::theme;
 
 // `ORDEM` antes era `thread_local!` (#55); agora vive em `BibliaApp::ui.favoritos_ordem`.
@@ -23,13 +24,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Favoritos")
+        egui::RichText::new(pt::PAGINA_FAVORITOS)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Os versículos que você guardou.")
+        egui::RichText::new(pt::OS_VERSICULOS_QUE_VOCE_GUARDOU)
             .size(13.0)
             .color(p.ink_soft),
     );
@@ -39,7 +40,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_sized(
         [ui.available_width(), 36.0],
         egui::TextEdit::singleline(&mut app.favoritos_termo)
-            .hint_text(egui::RichText::new("Buscar nos favoritos").color(p.ink_soft))
+            .hint_text(egui::RichText::new(pt::BUSCAR_NOS_FAVORITOS).color(p.ink_soft))
             .background_color(p.surface)
             .font(fonte_campo),
     );
@@ -66,7 +67,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let mut filtro_cor = app.ui.favoritos_cor.clone();
     let mut filtro_tag = app.ui.favoritos_tag.clone();
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Marcador").size(12.0).color(p.ink_soft));
+        ui.label(
+            egui::RichText::new(pt::MARCADOR)
+                .size(12.0)
+                .color(p.ink_soft),
+        );
         let texto_cor = match filtro_cor.as_deref() {
             None => "Todas as cores".to_owned(),
             Some("sem-cor") => "Sem marcador".to_owned(),
@@ -89,7 +94,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             });
 
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("Tag").size(12.0).color(p.ink_soft));
+        ui.label(egui::RichText::new(pt::TAG).size(12.0).color(p.ink_soft));
         let texto_tag = filtro_tag.as_deref().unwrap_or("Todas as tags");
         egui::ComboBox::from_id_salt("favoritos-tag")
             .selected_text(texto_tag)
@@ -168,7 +173,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         } else {
             ui.label(
-                egui::RichText::new("Nenhum favorito corresponde à busca ou aos filtros.")
+                egui::RichText::new(pt::NENHUM_FAVORITO_NA_BUSCA_OU_FILTROS)
                     .size(13.0)
                     .color(p.ink_soft),
             );
@@ -212,7 +217,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.label(egui::RichText::new(texto).font(corpo.clone()).color(p.ink));
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("Marcador:")
+                egui::RichText::new(pt::MARCADOR_DOIS_PONTOS)
                     .size(11.0)
                     .color(p.ink_soft),
             );
@@ -244,14 +249,14 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 let mut texto_tag = std::mem::take(&mut app.ui.favorito_tag_nova);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut texto_tag)
-                        .hint_text("nova tag")
+                        .hint_text(pt::NOVA_TAG)
                         .desired_width(130.0),
                 );
                 app.ui.favorito_tag_nova = texto_tag;
                 let pode = !app.ui.favorito_tag_nova.trim().is_empty();
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui
-                    .add_enabled(pode, egui::Button::new("Adicionar"))
+                    .add_enabled(pode, egui::Button::new(pt::ADICIONAR))
                     .clicked()
                     || (enter && pode)
                 {
@@ -260,7 +265,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         app.ui.favorito_tag_nova.trim().to_owned(),
                     ));
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(pt::CANCELAR).clicked() {
                     app.ui.favorito_tag_edicao = None;
                     app.ui.favorito_tag_nova.clear();
                 }
@@ -271,13 +276,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         });
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(quando).size(12.0).color(p.ink_soft));
-            if ui.button("Ler").clicked() {
+            if ui.button(pt::LER).clicked() {
                 app.abrir_versiculo(id);
             }
-            if ui.button("Copiar").clicked() {
+            if ui.button(pt::COPIAR).clicked() {
                 app.copiar(id);
             }
-            if ui.button("Remover").clicked() {
+            if ui.button(pt::REMOVER).clicked() {
                 app.toggle_favorito(id);
                 app.recarregar_colecoes_avisando();
             }

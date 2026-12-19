@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::BibliaApp;
 use crate::data::models::{FamiliaFonte, TamanhoFonte, Tema};
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -9,13 +10,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Configurações")
+        egui::RichText::new(pt::PAGINA_CONFIGURACOES)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("As mudanças são aplicadas imediatamente.")
+        egui::RichText::new(pt::AS_MUDANCAS_SAO_APLICADAS_IMEDIATAMENTE)
             .size(13.0)
             .color(p.ink_soft),
     );
@@ -54,12 +55,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         app.set_reduce_motion(reduce_motion);
     }
     ui.label(
-        egui::RichText::new("Escala global da interface")
+        egui::RichText::new(pt::ESCALA_GLOBAL_DA_INTERFACE)
             .size(12.0)
             .color(p.ink_soft),
     );
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Diminuir").clicked() {
+        if ui.button(pt::DIMINUIR).clicked() {
             app.diminuir_escala_global();
         }
         ui.label(
@@ -67,7 +68,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .size(13.0)
                 .color(p.ink),
         );
-        if ui.button("Aumentar").clicked() {
+        if ui.button(pt::AUMENTAR).clicked() {
             app.aumentar_escala_global();
         }
         if ui.button("100%").clicked() {
@@ -80,7 +81,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     });
     ui.add_space(8.0);
     ui.label(
-        egui::RichText::new("Atalhos de leitura (capítulo anterior/próximo)")
+        egui::RichText::new(pt::ATALHOS_DE_LEITURA_CAPITULO_ANTERIOR_PROXIMO)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -91,19 +92,19 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         app.ui.atalho_anterior_texto = app.atalho_capitulo_anterior.name().to_string();
     }
     ui.horizontal_wrapped(|ui| {
-        ui.label("Próximo");
+        ui.label(pt::PROXIMO);
         ui.add(
             egui::TextEdit::singleline(&mut app.ui.atalho_proximo_texto)
                 .desired_width(80.0)
-                .hint_text("ex.: Right, N"),
+                .hint_text(pt::EX_RIGHT_N),
         );
-        ui.label("Anterior");
+        ui.label(pt::ANTERIOR);
         ui.add(
             egui::TextEdit::singleline(&mut app.ui.atalho_anterior_texto)
                 .desired_width(80.0)
-                .hint_text("ex.: Left, P"),
+                .hint_text(pt::EX_LEFT_P),
         );
-        if ui.button("Salvar atalhos").clicked() {
+        if ui.button(pt::SALVAR_ATALHOS).clicked() {
             let proximo = app.ui.atalho_proximo_texto.clone();
             let anterior = app.ui.atalho_anterior_texto.clone();
             if let Err(msg) = app.set_atalhos_leitura(&proximo, &anterior) {
@@ -119,7 +120,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ) {
         if prox == ant {
             ui.label(
-                egui::RichText::new("As teclas de próximo e anterior precisam ser diferentes.")
+                egui::RichText::new(pt::TECLAS_PROXIMO_ANTERIOR_DEVEM_DIFERIR)
                     .size(12.0)
                     .color(p.wine),
             );
@@ -136,7 +137,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(26.0);
     secao(ui, "Leitura", &p);
     ui.label(
-        egui::RichText::new("Tamanho do texto")
+        egui::RichText::new(pt::TAMANHO_DO_TEXTO)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -163,7 +164,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(12.0);
     ui.label(
-        egui::RichText::new("Família da fonte")
+        egui::RichText::new(pt::FAMILIA_DA_FONTE)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -237,15 +238,15 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             app.set_status(format!("Não foi possível salvar a preferência: {erro}."));
         }
     }
-    if ui.button("Testar notificação").clicked() {
+    if ui.button(pt::TESTAR_NOTIFICACAO).clicked() {
         app.testar_notificacao();
     }
     ui.label(
-        egui::RichText::new("Tradução ativa: King James em Português (KJA)")
+        egui::RichText::new(pt::TRADUCAO_ATIVA_KING_JAMES_EM_PORTUGUES_KJA)
             .size(12.0)
             .color(p.gold),
     );
-    ui.add_enabled(false, egui::Button::new("Outras traduções não incluídas"))
+    ui.add_enabled(false, egui::Button::new(pt::OUTRAS_TRADUCOES_NAO_INCLUIDAS))
         .on_hover_text("ARC e NVI não estão embutidas nesta versão do aplicativo.");
 
     ui.add_space(26.0);
@@ -274,7 +275,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
     }
-    if ui.button("Fazer backup agora").clicked() {
+    if ui.button(pt::FAZER_BACKUP_AGORA).clicked() {
         match app.db.fazer_backup_automatico() {
             Ok(Some(caminho)) => {
                 app.invalidar_cache_dados();
@@ -296,7 +297,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     };
     if backups.is_empty() {
         ui.label(
-            egui::RichText::new("Nenhum backup encontrado ainda. Backups automáticos são criados na abertura do app.")
+            egui::RichText::new(pt::NENHUM_BACKUP_AINDA)
                 .size(12.0)
                 .color(p.ink_soft),
         );
@@ -322,16 +323,16 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         app.ui.confirmar_restauracao = None;
                         app.restaura_backup(&escolhido);
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(pt::CANCELAR).clicked() {
                         app.ui.confirmar_restauracao = None;
                     }
-                } else if ui.button("Restaurar…").clicked() {
+                } else if ui.button(pt::RESTAURAR_RETICENCIAS).clicked() {
                     app.ui.confirmar_restauracao = Some(backup.clone());
                 }
             });
         }
         ui.label(
-            egui::RichText::new("Restaurar volta favoritos, anotações, planos e configurações ao estado do backup. Um backup do estado atual é criado antes.")
+            egui::RichText::new(pt::EXPLICACAO_RESTAURAR_BACKUP)
                 .size(11.0)
                 .color(p.ink_soft),
         );
@@ -339,7 +340,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(8.0);
     ui.label(
-        egui::RichText::new("Formato da exportação")
+        egui::RichText::new(pt::FORMATO_DA_EXPORTACAO)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -367,7 +368,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         }
     });
-    if ui.button("Exportar meus dados").clicked() {
+    if ui.button(pt::EXPORTAR_MEUS_DADOS).clicked() {
         // #53: `configuracoes` não é mascarado para "json" silenciosamente.
         let formato = match app.dados_em_cache("configuracoes", |db| db.configuracoes()) {
             Ok(c) => c.formato_exportacao,
@@ -399,7 +400,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
     }
     ui.label(
-        egui::RichText::new("Favoritos, anotações e preferências no formato escolhido.")
+        egui::RichText::new(pt::DADOS_EXPORTADOS_NO_FORMATO_ESCOLHIDO)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -413,12 +414,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     };
     let importadas = app.db.traducoes_importadas().unwrap_or_default();
     let rotulo_versao = if versao_atual == crate::data::models::VERSAO_BIBLIA_PADRAO {
-        crate::i18n::pt::TRADUCAO_EMBUTIDA.to_string()
+        pt::TRADUCAO_EMBUTIDA.to_string()
     } else {
         versao_atual.clone()
     };
     ui.horizontal_wrapped(|ui| {
-        ui.label("Tradução da leitura");
+        ui.label(pt::TRADUCAO_DA_LEITURA);
         let mut escolher: Option<String> = None;
         egui::ComboBox::from_id_salt("versao-biblia")
             .selected_text(rotulo_versao)
@@ -426,7 +427,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui
                     .selectable_label(
                         versao_atual == crate::data::models::VERSAO_BIBLIA_PADRAO,
-                        crate::i18n::pt::TRADUCAO_EMBUTIDA,
+                        pt::TRADUCAO_EMBUTIDA,
                     )
                     .clicked()
                 {
@@ -448,7 +449,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         }
         if ui
             .add(
-                egui::Button::new(crate::i18n::pt::IMPORTAR_PACOTE_TRADUCAO)
+                egui::Button::new(pt::IMPORTAR_PACOTE_TRADUCAO)
                     .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
             )
             .clicked()
@@ -469,14 +470,14 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_space(10.0);
     // #180: apagar o tempo de leitura (privacidade), com confirmação.
     if app.ui.confirmar_zerar_tempo {
-        ui.label("Zerar todo o tempo de leitura registrado?");
+        ui.label(pt::ZERAR_TODO_O_TEMPO_DE_LEITURA_REGISTRADO);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(crate::i18n::pt::CANCELAR).clicked() {
+            if ui.button(pt::CANCELAR).clicked() {
                 app.ui.confirmar_zerar_tempo = false;
             }
             if ui
                 .add(
-                    egui::Button::new(crate::i18n::pt::CONFIRMAR_ZERAR_TEMPO)
+                    egui::Button::new(pt::CONFIRMAR_ZERAR_TEMPO)
                         .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
                 )
                 .clicked()
@@ -487,7 +488,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         });
     } else if ui
         .add(
-            egui::Button::new(crate::i18n::pt::ZERAR_TEMPO_LEITURA)
+            egui::Button::new(pt::ZERAR_TEMPO_LEITURA)
                 .min_size(egui::vec2(theme::ALVO_MINIMO, theme::ALVO_MINIMO)),
         )
         .clicked()
@@ -503,12 +504,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             .color(p.ink_soft),
     );
     ui.label(
-        egui::RichText::new("King James em Português (KJA)")
+        egui::RichText::new(pt::KING_JAMES_EM_PORTUGUES_KJA)
             .size(12.0)
             .color(p.gold),
     );
     ui.label(
-        egui::RichText::new("Tudo fica neste computador, disponível sem conexão.")
+        egui::RichText::new(pt::TUDO_LOCAL_SEM_CONEXAO)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -553,10 +554,10 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(14.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Sobre este aplicativo").clicked() {
+        if ui.button(pt::SOBRE_ESTE_APLICATIVO).clicked() {
             app.sobre = true;
         }
-        if ui.button("Atalhos de teclado").clicked() {
+        if ui.button(pt::ATALHOS_TITULO).clicked() {
             app.atalhos = true;
         }
     });

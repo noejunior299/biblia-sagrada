@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::{BibliaApp, EditorAnotacao};
 use crate::data::models::{Livro, Testamento};
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 // O estado que antes vivia em `thread_local!` (#55) agora mora em `BibliaApp::ui`
@@ -97,10 +98,10 @@ fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             );
             ui.label(egui::RichText::new(caminho.display().to_string()).strong());
             ui.add_space(4.0);
-            ui.label("Um backup automático dos dados atuais será criado antes. Deseja continuar?");
+            ui.label(pt::AVISO_BACKUP_PREVIO_ANTES_DE_IMPORTAR);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
+                if ui.button(pt::CANCELAR).clicked() {
                     cancelar = true;
                 }
                 let tudo = app.ui.imp_favoritos
@@ -110,9 +111,9 @@ fn confirmar_importacao(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     && app.ui.imp_config
                     && app.ui.imp_historico_capitulos;
                 let rotulo = if tudo {
-                    crate::i18n::pt::IMPORTAR_E_SUBSTITUIR
+                    pt::IMPORTAR_E_SUBSTITUIR
                 } else {
-                    crate::i18n::pt::IMPORTAR
+                    pt::IMPORTAR
                 };
                 if theme::botao_primario(ui, rotulo, p).clicked() {
                     importar = true;
@@ -148,10 +149,10 @@ fn confirmar_fecho(ctx: &egui::Context, app: &mut BibliaApp, _p: &Palette) {
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Continuar editando").clicked() {
+                if ui.button(pt::CONTINUAR_EDITANDO).clicked() {
                     continuar = true;
                 }
-                if ui.button("Descartar e sair").clicked() {
+                if ui.button(pt::DESCARTAR_E_SAIR).clicked() {
                     descartar = true;
                 }
             });
@@ -224,7 +225,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(560.0);
             ui.label(
-                egui::RichText::new("Escolher livro")
+                egui::RichText::new(pt::ESCOLHER_LIVRO)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -247,7 +248,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             let campo = ui.add_sized(
                 [520.0, 34.0],
                 egui::TextEdit::singleline(&mut termo)
-                    .hint_text(egui::RichText::new("Nome do livro").color(p.ink_soft))
+                    .hint_text(egui::RichText::new(pt::NOME_DO_LIVRO).color(p.ink_soft))
                     .background_color(p.surface),
             );
             if pedir_foco {
@@ -257,7 +258,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             app.ui.seletor_termo = termo.clone();
 
             ui.label(
-                egui::RichText::new("Use as setas ou Tab para navegar. Enter seleciona o livro.")
+                egui::RichText::new(pt::DICA_SETAS_OU_TAB_ENTER)
                     .size(12.0)
                     .color(p.ink_soft),
             );
@@ -408,7 +409,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 }
                 None => {
                     ui.label(
-                        egui::RichText::new("Escolha um livro para ver os capítulos.")
+                        egui::RichText::new(pt::ESCOLHA_UM_LIVRO_PARA_VER_OS_CAPITULOS)
                             .size(13.0)
                             .color(p.ink_soft),
                     );
@@ -416,7 +417,7 @@ fn seletor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             }
 
             ui.add_space(10.0);
-            if ui.button(crate::i18n::pt::FECHAR).clicked() {
+            if ui.button(pt::FECHAR).clicked() {
                 fecha = true;
             }
         });
@@ -509,7 +510,7 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(470.0);
             ui.label(
-                egui::RichText::new("Anotação")
+                egui::RichText::new(pt::ANOTACAO)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -517,23 +518,27 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             ui.label(egui::RichText::new(&referencia).size(12.0).color(p.gold));
             ui.add_space(12.0);
 
-            ui.label(egui::RichText::new("Título").size(12.0).color(p.ink_soft));
+            ui.label(egui::RichText::new(pt::TITULO).size(12.0).color(p.ink_soft));
             let campo = ui.add_sized(
                 [450.0, 32.0],
                 egui::TextEdit::singleline(&mut titulo)
-                    .hint_text(egui::RichText::new("Um título breve").color(p.ink_soft))
+                    .hint_text(egui::RichText::new(pt::UM_TITULO_BREVE).color(p.ink_soft))
                     .background_color(p.surface),
             );
             if novo {
                 campo.request_focus();
             }
             ui.add_space(10.0);
-            ui.label(egui::RichText::new("Conteúdo").size(12.0).color(p.ink_soft));
+            ui.label(
+                egui::RichText::new(pt::CONTEUDO)
+                    .size(12.0)
+                    .color(p.ink_soft),
+            );
             ui.add_sized(
                 [450.0, 170.0],
                 egui::TextEdit::multiline(&mut conteudo)
                     .hint_text(
-                        egui::RichText::new("Escreva sua reflexão sobre este versículo...")
+                        egui::RichText::new(pt::ESCREVA_SUA_REFLEXAO_SOBRE_ESTE_VERSICULO)
                             .color(p.ink_soft),
                     )
                     .background_color(p.surface),
@@ -549,22 +554,22 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 ui.separator();
                 ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Esta anotação tem alterações não salvas.")
+                    egui::RichText::new(pt::ESTA_ANOTACAO_TEM_ALTERACOES_NAO_SALVAS)
                         .size(13.0)
                         .color(p.ink),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Continuar editando").clicked() {
+                    if ui.button(pt::CONTINUAR_EDITANDO).clicked() {
                         app.ui.editor_confirma = false;
                     }
-                    if ui.button("Descartar alterações").clicked() {
+                    if ui.button(pt::DESCARTAR_ALTERACOES).clicked() {
                         cancelar = true;
                     }
                 });
             } else {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Salvar anotação").clicked() {
+                    if ui.button(pt::SALVAR_ANOTACAO).clicked() {
                         if titulo.trim().is_empty() || conteudo.trim().is_empty() {
                             app.ui.erro_editor =
                                 "Dê um título e escreva o conteúdo antes de salvar.".to_string();
@@ -572,7 +577,7 @@ fn editor(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                             salvar = true;
                         }
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(pt::CANCELAR).clicked() {
                         fechar = true;
                     }
                 });
@@ -643,13 +648,13 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(400.0);
             ui.label(
-                egui::RichText::new("Ir para referência")
+                egui::RichText::new(pt::IR_PARA_REFERENCIA)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
             );
             ui.label(
-                egui::RichText::new("Exemplo: Gn 1, Mt 15,3 ou Jo 3:16")
+                egui::RichText::new(pt::EXEMPLO_GN_1_MT_15_3_OU_JO_3_16)
                     .size(12.0)
                     .color(p.ink_soft),
             );
@@ -662,7 +667,9 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             let campo = ui.add_sized(
                 [380.0, 34.0],
                 egui::TextEdit::singleline(&mut app.referencia_termo)
-                    .hint_text(egui::RichText::new("Livro, capítulo e versículo").color(p.ink_soft))
+                    .hint_text(
+                        egui::RichText::new(pt::LIVRO_CAPITULO_E_VERSICULO).color(p.ink_soft),
+                    )
                     .background_color(p.surface),
             );
             if pedir_foco {
@@ -675,10 +682,10 @@ fn referencia(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Abrir referência").clicked() {
+                if ui.button(pt::ABRIR_REFERENCIA).clicked() {
                     abrir = true;
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(pt::CANCELAR).clicked() {
                     cancelar = true;
                 }
             });
@@ -745,7 +752,7 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(400.0);
             ui.label(
-                egui::RichText::new("Bíblia Sagrada")
+                egui::RichText::new(pt::TITULO_BIBLIA)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -756,7 +763,7 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     .color(p.ink_soft),
             );
             ui.label(
-                egui::RichText::new("King James em Português (KJA)")
+                egui::RichText::new(pt::KING_JAMES_EM_PORTUGUES_KJA)
                     .size(12.0)
                     .color(p.gold),
             );
@@ -764,12 +771,12 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             ui.separator();
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new("A leitura acontece aqui, mesmo sem conexão.")
+                egui::RichText::new(pt::A_LEITURA_ACONTECE_AQUI_MESMO_SEM_CONEXAO)
                     .size(13.0)
                     .color(p.ink),
             );
             ui.label(
-                egui::RichText::new("Seus favoritos e anotações ficam neste computador.")
+                egui::RichText::new(pt::FAVORITOS_E_ANOTACOES_LOCAIS)
                     .size(12.0)
                     .color(p.ink_soft),
             );
@@ -777,7 +784,7 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
             ui.separator();
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new("Seu caderno")
+                egui::RichText::new(pt::SEU_CADERNO)
                     .size(13.0)
                     .strong()
                     .color(p.ink),
@@ -821,18 +828,18 @@ fn sobre(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                 }
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Noé Júnior Dombaxi Idagi")
+                        egui::RichText::new(pt::NOE_JUNIOR_DOMBAXI_IDAGI)
                             .size(14.0)
                             .strong()
                             .color(p.ink),
                     );
                     ui.label(
-                        egui::RichText::new("Criador do aplicativo")
+                        egui::RichText::new(pt::CRIADOR_DO_APLICATIVO)
                             .size(12.0)
                             .color(p.ink_soft),
                     );
                     ui.label(
-                        egui::RichText::new("Aberto a qualquer dúvida.")
+                        egui::RichText::new(pt::ABERTO_A_QUALQUER_DUVIDA)
                             .size(12.0)
                             .color(p.ink_soft),
                     );
@@ -867,7 +874,7 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.set_min_width(380.0);
             ui.label(
-                egui::RichText::new(crate::i18n::pt::ATALHOS_TITULO)
+                egui::RichText::new(pt::ATALHOS_TITULO)
                     .size(19.0)
                     .strong()
                     .color(p.ink),
@@ -894,10 +901,7 @@ fn atalhos(ctx: &egui::Context, app: &mut BibliaApp, p: &Palette) {
                     "Acionar controle focado / selecionar versículo",
                 ),
                 ("Setas esquerda/direita", "Capítulo anterior ou seguinte"),
-                (
-                    "Setas acima/abaixo",
-                    crate::i18n::pt::ATALHO_SETAS_VERSICULO,
-                ),
+                ("Setas acima/abaixo", pt::ATALHO_SETAS_VERSICULO),
                 ("F / N", "Favoritar ou anotar o versículo"),
                 ("F11", "Tela inteira"),
                 ("Esc", "Fechar a janela aberta"),

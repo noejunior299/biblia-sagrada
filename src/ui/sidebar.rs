@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 /// Conteúdo do painel lateral de 220 px (o painel é criado pelo chamador).
@@ -27,13 +28,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.add_space(10.0);
         ui.vertical(|ui| {
             ui.label(
-                egui::RichText::new("Bíblia Sagrada")
+                egui::RichText::new(pt::TITULO_BIBLIA)
                     .size(15.0)
                     .strong()
                     .color(p.ink),
             );
             ui.label(
-                egui::RichText::new("Leitura e oração")
+                egui::RichText::new(pt::LEITURA_E_ORACAO)
                     .size(12.0)
                     .color(p.ink_soft),
             );
@@ -67,12 +68,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.separator();
     ui.add_space(10.0);
     ui.label(
-        egui::RichText::new("Bíblia King James")
+        egui::RichText::new(pt::BIBLIA_KING_JAMES)
             .size(12.0)
             .color(p.ink_soft),
     );
     ui.label(
-        egui::RichText::new("Versão em Português")
+        egui::RichText::new(pt::VERSAO_EM_PORTUGUES)
             .size(12.0)
             .color(p.ink_soft),
     );
@@ -83,7 +84,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let recolher = ui.add_sized(
         [ui.available_width(), theme::ALVO_MINIMO],
         egui::Button::new(
-            egui::RichText::new("Recolher menu")
+            egui::RichText::new(pt::RECOLHER_MENU)
                 .size(12.0)
                 .color(p.ink_soft),
         ),

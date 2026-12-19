@@ -256,6 +256,7 @@ jobs:
           name: biblia-sagrada-appimage
           path: |
             target/appimage/*.AppImage
+            target/appimage/*.zsync
             target/appimage/smoke-test.log
           if-no-files-found: error
 
@@ -437,6 +438,7 @@ jobs:
             dist/**/*.deb
             dist/**/*.rpm
             dist/**/*.AppImage
+            dist/**/*.zsync
             dist/**/*.zip
             dist/**/*.dmg
             dist/**/*.flatpak

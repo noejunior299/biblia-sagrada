@@ -6,6 +6,7 @@
 use eframe::egui;
 
 use crate::app::BibliaApp;
+use crate::i18n::pt;
 use crate::theme::{self, ALVO_MINIMO};
 
 enum Acao {
@@ -42,13 +43,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Planos de leitura")
+        egui::RichText::new(pt::PLANOS_DE_LEITURA)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Leve a Bíblia inteira em etapas, um dia de cada vez.")
+        egui::RichText::new(pt::SUBTITULO_PLANOS_LEITURA)
             .size(13.0)
             .color(p.ink_soft),
     );
@@ -56,7 +57,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     if app.ui.planos.is_empty() {
         ui.label(
-            egui::RichText::new("Nenhum plano disponível no momento.")
+            egui::RichText::new(pt::NENHUM_PLANO_DISPONIVEL_NO_MOMENTO)
                 .size(13.0)
                 .color(p.ink_soft),
         );
@@ -86,7 +87,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         ui.vertical(|ui| {
             ui.set_width(250.0);
             ui.label(
-                egui::RichText::new("Planos")
+                egui::RichText::new(pt::PAGINA_PLANOS)
                     .size(13.0)
                     .strong()
                     .color(p.ink_soft),
@@ -108,7 +109,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 ui.add_space(2.0);
             }
             ui.add_space(8.0);
-            if ui.button("+ Criar plano").clicked() {
+            if ui.button(pt::CRIAR_PLANO).clicked() {
                 acao = Some(Acao::CriarPlano);
             }
         });
@@ -120,7 +121,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
         // Detalhe do plano selecionado.
         ui.vertical(|ui| {
             let Some(plano) = detalhe else {
-                ui.label("Selecione um plano.");
+                ui.label(pt::SELECIONE_UM_PLANO);
                 return;
             };
 
@@ -181,7 +182,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui
                     .add_enabled(
                         dia_visivel > 1,
-                        egui::Button::new(crate::i18n::pt::DIA_ANTERIOR)
+                        egui::Button::new(pt::DIA_ANTERIOR)
                             .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
                     )
                     .clicked()
@@ -197,7 +198,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 if ui
                     .add_enabled(
                         dia_visivel < total_dias,
-                        egui::Button::new(crate::i18n::pt::PROXIMO_DIA)
+                        egui::Button::new(pt::PROXIMO_DIA)
                             .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
                     )
                     .clicked()
@@ -208,7 +209,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             // #179: saltar para um dia específico (só visualização; não mexe
             // em progresso nem streak) + voltar ao dia atual do calendário.
             ui.horizontal_wrapped(|ui| {
-                ui.label(crate::i18n::pt::IR_PARA_DIA);
+                ui.label(pt::IR_PARA_DIA);
                 app.ui.plano_dia_alvo = app.ui.plano_dia_alvo.clamp(1, total_dias.max(1));
                 let resp_dia = ui.add(
                     egui::DragValue::new(&mut app.ui.plano_dia_alvo)
@@ -222,14 +223,14 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     true,
                 );
                 if ui
-                    .add(egui::Button::new("Ir").min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)))
+                    .add(egui::Button::new(pt::IR).min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)))
                     .clicked()
                 {
                     acao = Some(Acao::IrParaDia(app.ui.plano_dia_alvo));
                 }
                 if ui
                     .add(
-                        egui::Button::new(crate::i18n::pt::VOLTAR_DIA_ATUAL)
+                        egui::Button::new(pt::VOLTAR_DIA_ATUAL)
                             .min_size(egui::vec2(ALVO_MINIMO, ALVO_MINIMO)),
                     )
                     .clicked()
@@ -271,7 +272,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 .size(13.0)
                                 .color(p.ink),
                             );
-                            if ui.button("Ler").clicked() {
+                            if ui.button(pt::LER).clicked() {
                                 acao = Some(Acao::Ler(item.livro_id, item.capitulo));
                             }
                         });
@@ -280,14 +281,14 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 }
                 Some(_) => {
                     ui.label(
-                        egui::RichText::new("Nenhum capítulo neste dia.")
+                        egui::RichText::new(pt::NENHUM_CAPITULO_NESTE_DIA)
                             .size(13.0)
                             .color(p.ink_soft),
                     );
                 }
                 None => {
                     ui.label(
-                        egui::RichText::new("Não foi possível carregar este dia.")
+                        egui::RichText::new(pt::NAO_FOI_POSSIVEL_CARREGAR_ESTE_DIA)
                             .size(13.0)
                             .color(p.ink_soft),
                     );
@@ -298,7 +299,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             ui.separator();
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Exportar .ics").clicked() {
+                if ui.button(pt::EXPORTAR_ICS).clicked() {
                     acao = Some(Acao::ExportarIcs);
                 }
                 if plano.inicio.is_some() {
@@ -316,30 +317,30 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     acao = Some(Acao::AlternarRepetir);
                 }
                 if app.ui.plano_pausado {
-                    ui.label(egui::RichText::new("pausado").size(11.0).color(p.gold));
+                    ui.label(egui::RichText::new(pt::PAUSADO).size(11.0).color(p.gold));
                 }
             });
 
             if !plano.embutido {
                 ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Editar plano")
+                    egui::RichText::new(pt::EDITAR_PLANO)
                         .size(14.0)
                         .strong()
                         .color(p.ink),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Nome");
+                    ui.label(pt::NOME);
                     ui.add(
                         egui::TextEdit::singleline(&mut app.ui.plano_nome_edit)
                             .desired_width(180.0),
                     );
-                    if ui.button("Salvar nome").clicked() {
+                    if ui.button(pt::SALVAR_NOME).clicked() {
                         acao = Some(Acao::RenomearPlano);
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Adicionar");
+                    ui.label(pt::ADICIONAR);
                     let nome_livro = app
                         .ui
                         .plano_novo_livro
@@ -371,7 +372,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                             .range(1..=(plano.total_dias.max(1) + 1))
                             .prefix("dia "),
                     );
-                    if ui.button("Adicionar").clicked() {
+                    if ui.button(pt::ADICIONAR).clicked() {
                         acao = Some(Acao::AdicionarItem);
                     }
                 });
@@ -402,7 +403,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     });
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Mesclar");
+                    ui.label(pt::MESCLAR);
                     let nome_origem = app
                         .ui
                         .plano_mesclar_origem
@@ -420,7 +421,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                                 );
                             }
                         });
-                    if ui.button("Mesclar no plano").clicked() {
+                    if ui.button(pt::MESCLAR_NO_PLANO).clicked() {
                         acao = Some(Acao::Mesclar);
                     }
                 });

@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::{BibliaApp, Pagina};
 use crate::data::models::Anotacao;
+use crate::i18n::pt;
 use crate::theme;
 
 // `ORDEM` antes era `thread_local!` (#55); agora vive em `BibliaApp::ui.anotacoes_ordem`.
@@ -11,19 +12,19 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
 
     ui.add_space(24.0);
     ui.label(
-        egui::RichText::new("Anotações")
+        egui::RichText::new(pt::PAGINA_ANOTACOES)
             .size(24.0)
             .strong()
             .color(p.ink),
     );
     ui.label(
-        egui::RichText::new("Suas reflexões sobre a Escritura.")
+        egui::RichText::new(pt::SUAS_REFLEXOES_SOBRE_A_ESCRITURA)
             .size(13.0)
             .color(p.ink_soft),
     );
     ui.add_space(18.0);
 
-    if ui.button("Nova anotação").clicked() {
+    if ui.button(pt::NOVA_ANOTACAO).clicked() {
         nova_anotacao(app);
     }
     ui.add_space(14.0);
@@ -32,7 +33,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     ui.add_sized(
         [ui.available_width(), 36.0],
         egui::TextEdit::singleline(&mut app.anotacoes_termo)
-            .hint_text(egui::RichText::new("Buscar nas anotações").color(p.ink_soft))
+            .hint_text(egui::RichText::new(pt::BUSCAR_NAS_ANOTACOES).color(p.ink_soft))
             .background_color(p.surface)
             .font(fonte_campo),
     );
@@ -94,12 +95,12 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 .color(p.ink_soft),
             );
             ui.add_space(10.0);
-            if ui.button("Ir para a Bíblia").clicked() {
+            if ui.button(pt::IR_PARA_A_BIBLIA).clicked() {
                 app.navegar(Pagina::Biblia);
             }
         } else {
             ui.label(
-                egui::RichText::new("Nenhuma anotação corresponde à busca.")
+                egui::RichText::new(pt::NENHUMA_ANOTACAO_CORRESPONDE_A_BUSCA)
                     .size(13.0)
                     .color(p.ink_soft),
             );
@@ -149,14 +150,14 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                 let mut texto_tag = std::mem::take(&mut app.ui.anotacao_tag_nova);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut texto_tag)
-                        .hint_text("nova tag")
+                        .hint_text(pt::NOVA_TAG)
                         .desired_width(120.0),
                 );
                 app.ui.anotacao_tag_nova = texto_tag;
                 let pode = !app.ui.anotacao_tag_nova.trim().is_empty();
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui
-                    .add_enabled(pode, egui::Button::new("Adicionar"))
+                    .add_enabled(pode, egui::Button::new(pt::ADICIONAR))
                     .clicked()
                     || (enter && pode)
                 {
@@ -165,7 +166,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                     app.ui.anotacao_tag_edicao = None;
                     app.ui.anotacao_tag_nova.clear();
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(pt::CANCELAR).clicked() {
                     app.ui.anotacao_tag_edicao = None;
                     app.ui.anotacao_tag_nova.clear();
                 }
@@ -175,13 +176,13 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Editar").clicked() {
+            if ui.button(pt::EDITAR).clicked() {
                 app.editar_anotacao(versiculo_id, Some(anotacao_id));
             }
-            if ui.button("Ver versículo").clicked() {
+            if ui.button(pt::VER_VERSICULO).clicked() {
                 app.abrir_versiculo(versiculo_id);
             }
-            if ui.button("Remover").clicked() {
+            if ui.button(pt::REMOVER).clicked() {
                 match app.db.remover_anotacao(anotacao_id) {
                     Ok(()) => {
                         app.set_status("Anotação removida.");

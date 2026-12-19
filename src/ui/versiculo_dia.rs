@@ -7,6 +7,7 @@ use eframe::egui;
 
 use crate::app::BibliaApp;
 use crate::data::card::FormatoCard;
+use crate::i18n::pt;
 use crate::theme::{self, Palette};
 
 pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
@@ -16,7 +17,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
     let (versiculo, nome_livro) = match app.versiculo_do_dia() {
         Ok(Some(v)) => v,
         Ok(None) => {
-            ui.label("Não há versículo do dia disponível.");
+            ui.label(pt::NAO_HA_VERSICULO_DO_DIA_DISPONIVEL);
             return;
         }
         Err(erro) => {
@@ -72,7 +73,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
             // #156: formato da imagem compartilhável (quadrado/story/paisagem).
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new("Formato da imagem")
+                    egui::RichText::new(pt::FORMATO_DA_IMAGEM)
                         .size(12.0)
                         .color(p.ink_soft),
                 );
@@ -103,11 +104,11 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BibliaApp) {
                         Some(versiculo.numero),
                     );
                 }
-                if ui.add(egui::Button::new("Copiar para post").min_size(min)).clicked() {
+                if ui.add(egui::Button::new(pt::COPIAR_PARA_POST).min_size(min)).clicked() {
                     app.copiar(versiculo.id);
                 }
                 if ui
-                    .add(egui::Button::new("Compartilhar como imagem").min_size(min))
+                    .add(egui::Button::new(pt::COMPARTILHAR_COMO_IMAGEM).min_size(min))
                     .clicked()
                 {
                     app.exportar_versiculo_dia_imagem_formato(app.ui.formato_card);

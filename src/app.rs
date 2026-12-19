@@ -8,6 +8,7 @@ use crate::data::models::{
     ResultadoBusca, TamanhoFonte, Tema, LIMITE_BUSCA_MAXIMO,
 };
 use crate::data::service::SqliteBibliaService;
+use crate::i18n::pt;
 use crate::{theme, ui, util};
 use eframe::egui;
 use std::path::PathBuf;
@@ -3015,7 +3016,7 @@ impl BibliaApp {
             ui.set_min_width(480.0);
             ui.set_max_width(560.0);
             ui.label(
-                egui::RichText::new("Não foi possível abrir o banco de dados")
+                egui::RichText::new(pt::NAO_FOI_POSSIVEL_ABRIR_O_BANCO_DE_DADOS)
                     .size(19.0)
                     .strong(),
             );
@@ -3023,10 +3024,10 @@ impl BibliaApp {
             ui.label(erro);
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                if ui.button("Tentar novamente").clicked() {
+                if ui.button(pt::TENTAR_NOVAMENTE).clicked() {
                     tentar = true;
                 }
-                if ui.button("Sair").clicked() {
+                if ui.button(pt::SAIR).clicked() {
                     sair = true;
                 }
             });
@@ -3122,7 +3123,7 @@ impl BibliaApp {
         egui::Panel::top("barra-menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Arquivo", |ui| {
-                    if ui.button("Nova anotação").clicked() {
+                    if ui.button(pt::NOVA_ANOTACAO).clicked() {
                         if let Some(id) = self.versiculo_atual_id() {
                             self.editar_anotacao(id, None);
                         } else {
@@ -3130,7 +3131,7 @@ impl BibliaApp {
                         }
                         ui.close();
                     }
-                    if ui.button("Exportar…").clicked() {
+                    if ui.button(pt::EXPORTAR_RETICENCIAS).clicked() {
                         match dialogo_salvar_exportacao("json", "JSON") {
                             Some(caminho) => match self.db.exportar(&caminho) {
                                 Ok(()) => {
@@ -3145,7 +3146,7 @@ impl BibliaApp {
                         }
                         ui.close();
                     }
-                    if ui.button("Importar…").clicked() {
+                    if ui.button(pt::IMPORTAR_RETICENCIAS).clicked() {
                         // #121/#147: escolher o arquivo e confirmar (backup prévio).
                         match dialogo_abrir_importacao() {
                             Some(caminho) => {
@@ -3156,11 +3157,11 @@ impl BibliaApp {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Imprimir capítulo").clicked() {
+                    if ui.button(pt::IMPRIMIR_CAPITULO).clicked() {
                         self.imprimir_capitulo();
                         ui.close();
                     }
-                    if ui.button("Compartilhar versículo").clicked() {
+                    if ui.button(pt::COMPARTILHAR_VERSICULO).clicked() {
                         if let Some(id) = self.versiculo_atual_id() {
                             self.compartilhar_versiculo(id);
                         } else {
@@ -3169,14 +3170,14 @@ impl BibliaApp {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Sair").clicked() {
+                    if ui.button(pt::SAIR).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         ui.close();
                     }
                 });
 
                 ui.menu_button("Editar", |ui| {
-                    if ui.button("Copiar versículo").clicked() {
+                    if ui.button(pt::COPIAR_VERSICULO).clicked() {
                         if let Some(id) = self.versiculo_atual_id() {
                             self.copiar(id);
                         } else {
@@ -3187,46 +3188,46 @@ impl BibliaApp {
                 });
 
                 ui.menu_button("Visualizar", |ui| {
-                    if ui.button("Alternar tema").clicked() {
+                    if ui.button(pt::ALTERNAR_TEMA).clicked() {
                         self.alternar_tema();
                         ui.close();
                     }
-                    if ui.button("Aumentar fonte").clicked() {
+                    if ui.button(pt::AUMENTAR_FONTE).clicked() {
                         self.aumentar_fonte();
                         ui.close();
                     }
-                    if ui.button("Diminuir fonte").clicked() {
+                    if ui.button(pt::DIMINUIR_FONTE).clicked() {
                         self.diminuir_fonte();
                         ui.close();
                     }
-                    if ui.button("Fonte padrão").clicked() {
+                    if ui.button(pt::FONTE_PADRAO).clicked() {
                         self.set_tamanho(TamanhoFonte::Media);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Tela cheia").clicked() {
+                    if ui.button(pt::TELA_CHEIA).clicked() {
                         self.toggle_fullscreen(ctx);
                         ui.close();
                     }
-                    if ui.button("Modo foco").clicked() {
+                    if ui.button(pt::MODO_FOCO).clicked() {
                         self.toggle_foco();
                         ui.close();
                     }
                     ui.separator();
                     // #61 escala global ≥200% + reduce_motion
-                    if ui.button("Aumentar escala global").clicked() {
+                    if ui.button(pt::AUMENTAR_ESCALA_GLOBAL).clicked() {
                         self.aumentar_escala_global();
                         ui.close();
                     }
-                    if ui.button("Diminuir escala global").clicked() {
+                    if ui.button(pt::DIMINUIR_ESCALA_GLOBAL).clicked() {
                         self.diminuir_escala_global();
                         ui.close();
                     }
-                    if ui.button("Escala 100%").clicked() {
+                    if ui.button(pt::ESCALA_100).clicked() {
                         self.resetar_escala_global();
                         ui.close();
                     }
-                    if ui.button("Escala 200%").clicked() {
+                    if ui.button(pt::ESCALA_200).clicked() {
                         self.set_escala_global(2.0);
                         ui.close();
                     }
@@ -3239,7 +3240,7 @@ impl BibliaApp {
                         self.set_reduce_motion(!self.reduce_motion);
                         ui.close();
                     }
-                    if ui.button("Alto contraste").clicked() {
+                    if ui.button(pt::ALTO_CONTRASTE).clicked() {
                         let novo = if self.tema_efetivo() == Tema::AltoContraste {
                             Tema::Claro
                         } else {
@@ -3276,11 +3277,11 @@ impl BibliaApp {
                         }
                     }
                     ui.separator();
-                    if ui.button("Ir para referência…").clicked() {
+                    if ui.button(pt::IR_PARA_REFERENCIA_RETICENCIAS).clicked() {
                         self.dialogo_referencia = true;
                         ui.close();
                     }
-                    if ui.button("Versículo do dia").clicked() {
+                    if ui.button(pt::PAGINA_VERSICULO_DIA).clicked() {
                         match self.db.versiculo_dia() {
                             Ok(Some((versiculo, _))) => self.abrir_versiculo(versiculo.id),
                             Ok(None) => self.set_status("Não há versículos disponíveis."),
@@ -3293,11 +3294,11 @@ impl BibliaApp {
                 });
 
                 ui.menu_button("Ajuda", |ui| {
-                    if ui.button("Atalhos").clicked() {
+                    if ui.button(pt::ATALHOS).clicked() {
                         self.atalhos = true;
                         ui.close();
                     }
-                    if ui.button("Sobre").clicked() {
+                    if ui.button(pt::SOBRE).clicked() {
                         self.sobre = true;
                         ui.close();
                     }
@@ -3693,7 +3694,7 @@ impl eframe::App for BibliaApp {
             if self.modo_foco {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 150.0).max(0.0));
-                    if ui.button("Sair do modo foco").clicked() {
+                    if ui.button(pt::SAIR_DO_MODO_FOCO).clicked() {
                         self.toggle_foco();
                     }
                 });
